@@ -4,6 +4,11 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.11.1 - 2026-11-29
+
+### Fixed
+- **Smoother zoom.** Painting is paused while a zoom step changes the font, layout and list, then each window repaints once, so zooming is no longer drawn in pieces.
+
 ## 1.11.0 - 2026-11-29
 
 ### Added
