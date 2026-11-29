@@ -4,6 +4,11 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.11.0 - 2026-11-29
+
+### Added
+- **Zoom the picker.** Hold **Ctrl** and scroll the mouse wheel in the picker or any of its dialogs to enlarge or shrink the text, buttons and layout together (70% to 250%; Ctrl+0 resets, Ctrl+plus and Ctrl+minus work too). The size is remembered as `zoom` in `config.json`. The terminal windows are not affected.
+
 ## 1.10.1 - 2026-11-29
 
 ### Fixed

@@ -62,6 +62,8 @@ For a fresh Claude conversation use right-click > **Launch > Claude session**, o
 
 **Light and dark:** the picker and its dialogs follow Windows' app mode (**Settings > Personalization > Colors**) and switch while open when you change it. **Settings > Theme** (or `theme` in `config.json`) fixes it to light or dark instead. Message boxes and the folder and color pickers keep Windows' own look.
 
+**Zoom:** hold **Ctrl** and scroll the mouse wheel anywhere in the picker or its dialogs to make everything bigger or smaller (Ctrl+0 goes back to 100%; Ctrl+plus and Ctrl+minus work too). The choice is remembered (`zoom` in `config.json`); the terminal windows are not affected.
+
 **Window layout:** new windows are cascaded (`arrangeStyle`: `cascade`, `grid`, `columns`, `rows`). **Settings > Save window layout** remembers where each open project's window is, per monitor setup, and later launches put them back.
 
 ## Branch names (main, not master)

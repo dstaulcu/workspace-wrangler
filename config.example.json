@@ -26,6 +26,7 @@
   "defaultBranch": "main",
   "git": "git",
   "theme": "system",
+  "zoom": 100,
   "hotkey": "Ctrl+Alt+W",
   "claudeVariants": [
     { "name": "Plan mode", "args": "--permission-mode plan" }

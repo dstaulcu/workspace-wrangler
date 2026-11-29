@@ -57,7 +57,7 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.10.1'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '1.11.0'   # bump on every release; the update check compares it with the latest GitHub release tag
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
 try {
@@ -72,7 +72,7 @@ $cfg = @{
     shell = $true; diff = $true; tabColors = $true; gitInfo = $true; claudeArgs = ''; refreshSeconds = 60; arrangeOnLaunch = $true; arrangeStyle = 'cascade'; keepDesktopIconsClear = $true; windowWidth = 1100; windowHeight = 750; restoreLayouts = $true
     checkForUpdates = $true; updateCheckHours = 24; updateRepo = $AppRepo
     gitOpsOrg = ''; gitOpsTargets = @(); gitOpsVisibility = 'private'; defaultBranch = 'main'
-    ide = 'code'; ideArgs = '-n'; git = 'git'; hotkey = 'Ctrl+Alt+W'; claudeVariants = @(); theme = 'system'
+    ide = 'code'; ideArgs = '-n'; git = 'git'; hotkey = 'Ctrl+Alt+W'; claudeVariants = @(); theme = 'system'; zoom = 100
 }
 # Settings live outside the repo so they survive updates; files from older versions are moved over once.
 $ConfigDir = Join-Path $env:USERPROFILE '.config\workspace_app'
@@ -1378,7 +1378,7 @@ function Invoke-OpenIde([string[]]$Paths) {
 # changes; "light" or "dark" fixes it. Settings > Theme in the picker changes it too. All of it lives in the WoTheme type so WinForms
 # closures can reach it ([WoTheme]::...) without script functions. Every window goes through New-ThemedForm and every ToolTip through
 # New-ThemedToolTip. Message boxes and the folder/color pickers are drawn by Windows itself and are not themed here.
-function Initialize-Theme([string]$Mode) {
+function Initialize-Theme([string]$Mode, [int]$Zoom = 100) {
     if ('WoTheme' -as [type]) { return }
     try {
         Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
@@ -1491,6 +1491,96 @@ public static class WoTheme {
         dark = Resolve();
         ApplyGlobal();
         if (!hooked) { SystemEvents.UserPreferenceChanged += OnPreferenceChanged; hooked = true; }
+        if (!zoomFilterSet) { Application.AddMessageFilter(new ZoomFilter()); zoomFilterSet = true; }
+    }
+
+    // ---- Zoom (percent, 70-250): scales the text and layout of every window, including ones opened later.
+    // Each window remembers the zoom it currently shows (and its original font size) so changes are always relative to 100%.
+    class ZoomState { public int Pct = 100; public float BaseSize; }
+    static int zoom = 100;
+    static readonly ConditionalWeakTable<Form, ZoomState> zoomStates = new ConditionalWeakTable<Form, ZoomState>();
+    public static int Zoom { get { return zoom; } }
+    public static int ClampZoom(int pct) { return Math.Max(70, Math.Min(250, pct)); }
+
+    // Settings > Zoom, Ctrl+plus/minus/0, Ctrl+wheel, config `zoom`. Open windows change at once; Changed is raised so the list redraws.
+    public static void SetZoom(int pct) {
+        zoom = ClampZoom(pct);
+        Form[] open; lock (forms) { open = forms.ToArray(); }
+        foreach (Form f in open) { if (!f.IsDisposed && f.IsHandleCreated) ApplyZoom(f); }
+        EventHandler h = Changed;
+        if (h != null) h(null, EventArgs.Empty);
+    }
+
+    // Raised after the user zoomed with Ctrl+wheel or Ctrl+plus/minus/0 (not for SetZoom calls from code): the picker saves `zoom`.
+    public static event EventHandler ZoomStepped;
+    static readonly int[] zoomSteps = { 70, 80, 90, 100, 110, 125, 150, 175, 200, 225, 250 };
+
+    static void StepZoom(int dir) {   // dir: +1 larger, -1 smaller, 0 back to 100%
+        int target = 100;
+        if (dir > 0) { target = zoomSteps[zoomSteps.Length - 1]; foreach (int s in zoomSteps) { if (s > zoom) { target = s; break; } } }
+        else if (dir < 0) { target = zoomSteps[0]; for (int i = zoomSteps.Length - 1; i >= 0; i--) { if (zoomSteps[i] < zoom) { target = zoomSteps[i]; break; } } }
+        if (target == zoom) return;
+        SetZoom(target);
+        EventHandler h = ZoomStepped;
+        if (h != null) h(null, EventArgs.Empty);
+    }
+
+    // Ctrl+wheel and Ctrl+plus/minus/0 anywhere in a Wrangler window (list, text boxes, dialogs). Installed once by Init.
+    class ZoomFilter : IMessageFilter {
+        int wheel;
+        public bool PreFilterMessage(ref Message m) {
+            bool isWheel = m.Msg == 0x020A, isKey = m.Msg == 0x0100;   // WM_MOUSEWHEEL, WM_KEYDOWN
+            if (!isWheel && !isKey) return false;
+            // The wheel message carries the key state itself (MK_CONTROL = 0x0008 in the low word of wParam); keys need the live state.
+            bool ctrl = isWheel ? (((long)m.WParam & 0x0008) != 0 || (Control.ModifierKeys & Keys.Control) == Keys.Control) : (Control.ModifierKeys & Keys.Control) == Keys.Control;
+            if (!ctrl) return false;
+            Control c = Control.FromHandle(m.HWnd);
+            Form f = c != null ? c.FindForm() : Form.ActiveForm;
+            if (f == null) return false;
+            lock (forms) { if (!forms.Contains(f)) return false; }
+            try {
+                if (isWheel) {
+                    wheel += (short)(((long)m.WParam >> 16) & 0xFFFF);   // high word = wheel delta; a notch is 120, touchpads send less
+                    int steps = wheel / 120; wheel -= steps * 120;
+                    for (int i = 0; i < Math.Abs(steps); i++) StepZoom(steps > 0 ? 1 : -1);
+                    return true;
+                }
+                int vk = (int)m.WParam;
+                if (vk == 0xBB || vk == 0x6B) { StepZoom(1); return true; }          // = / + and numpad +
+                if (vk == 0xBD || vk == 0x6D) { StepZoom(-1); return true; }         // - and numpad -
+                if (vk == 0x30 || vk == 0x60) { StepZoom(0); return true; }          // 0 and numpad 0
+            } catch { }
+            return false;
+        }
+    }
+    static bool zoomFilterSet;
+
+    static void ApplyZoom(Form f) {
+        ZoomState st;
+        if (!zoomStates.TryGetValue(f, out st)) { st = new ZoomState(); st.BaseSize = f.Font.SizeInPoints; zoomStates.Add(f, st); }
+        if (st.Pct == zoom) return;
+        float r = zoom / (float)st.Pct;
+        Rectangle wa = Screen.FromControl(f).WorkingArea;
+        Point mid = new Point(f.Left + f.Width / 2, f.Top + f.Height / 2);
+        f.SuspendLayout();
+        try {
+            // Font first (children without their own font inherit it), then the layout; both by the same factor so text still fits.
+            Font old = f.Font;
+            f.Font = new Font(old.FontFamily, st.BaseSize * zoom / 100f, old.Style, GraphicsUnit.Point);
+            f.Scale(new SizeF(r, r));
+            ScaleColumns(f, r);
+        } finally { f.ResumeLayout(true); }
+        st.Pct = zoom;
+        // Keep the window centered where it was and on screen; if it is larger than the screen, it fills the screen instead.
+        int w = Math.Min(f.Width, wa.Width), h = Math.Min(f.Height, wa.Height);
+        int x = Math.Max(wa.Left, Math.Min(mid.X - w / 2, wa.Right - w)), y = Math.Max(wa.Top, Math.Min(mid.Y - h / 2, wa.Bottom - h));
+        f.SetBounds(x, y, w, h);
+    }
+
+    static void ScaleColumns(Control c, float r) {
+        ListView lv = c as ListView;
+        if (lv != null) foreach (ColumnHeader col in lv.Columns) col.Width = (int)Math.Round(col.Width * r);
+        foreach (Control k in c.Controls) ScaleColumns(k, r);
     }
 
     // Settings > Theme: switch now (UI thread). Raises Changed even when the colors stay the same.
@@ -1565,7 +1655,13 @@ public static class WoTheme {
     }
 
     static void OnFormHandleCreated(object sender, EventArgs e) { TitleBar(sender as Form, false); }
-    static void OnFormLoad(object sender, EventArgs e) { Control c = sender as Control; if (c != null) ApplyTree(c); }
+    static void OnFormLoad(object sender, EventArgs e) {
+        Control c = sender as Control;
+        if (c == null) return;
+        Form f = c as Form;
+        if (f != null) { try { ApplyZoom(f); } catch { } }
+        ApplyTree(c);
+    }
     static void OnFormClosed(object sender, FormClosedEventArgs e) { lock (forms) { forms.Remove(sender as Form); } }
 
     static void TitleBar(Form f, bool redraw) {
@@ -1961,7 +2057,7 @@ public class WoDarkRenderer : ToolStripProfessionalRenderer {
     }
 }
 '@
-        [WoTheme]::Init($Mode)
+        [WoTheme]::Init($Mode); [WoTheme]::SetZoom($Zoom)
     } catch { Write-AppLog "Theme support unavailable, the windows stay light: $_" }
 }
 
@@ -2986,6 +3082,22 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         if ($top) { foreach ($i in $lv.Items) { if ([string]$i.Tag -eq $top) { $lv.TopItem = $i; break } } }
     }.GetNewClosure())
     if ($ctx.Themed) { [WoTheme]::add_Changed($onThemeChanged) }
+    # Zoom (Ctrl+wheel, Ctrl+plus/minus/0): the menus are not part of the form, so they take its font here; the choice is saved as "zoom" in config.json.
+    $onZoomChanged = [System.EventHandler]({
+        param($s, $e)
+        foreach ($m in @($menu, $rowMenu, $arrMenu, $gitMenu)) { $m.Font = $form.Font }
+    }.GetNewClosure())
+    $onZoomStepped = [System.EventHandler]({
+        param($s, $e)
+        $z = [WoTheme]::Zoom
+        if ($Actions -and $Actions.SetZoom) { & $Actions.SetZoom $z }
+        $status.Text = "Zoom: $z% (Ctrl+scroll to change, Ctrl+0 to reset)."
+    }.GetNewClosure())
+    if ($ctx.Themed) {
+        [WoTheme]::add_Changed($onZoomChanged); [WoTheme]::add_ZoomStepped($onZoomStepped)
+        $form.Add_FormClosed({ [WoTheme]::remove_Changed($onZoomChanged); [WoTheme]::remove_ZoomStepped($onZoomStepped); [WoTheme]::remove_Changed($onThemeChanged) }.GetNewClosure())
+        $form.Add_Shown({ & $onZoomChanged $null $null }.GetNewClosure())   # menus follow the starting zoom too (the form is scaled on Load)
+    }
     $miHealth.ToolTipText = 'Check whether Claude Code keeps its session history long enough for cost and usage review, and what telemetry is on.'
     $miHealth.Add_Click({ if ($Actions -and $Actions.Health) { & $Actions.Health $form } }.GetNewClosure())
     $miDiag.ToolTipText = 'Copy versions and the recent log (user name and home folder masked) to the clipboard, ready to paste into a GitHub issue.'
@@ -3700,7 +3812,7 @@ if (-not $PSBoundParameters.ContainsKey('Root') -and $Picker -eq 'Forms' -and -n
     elseif (-not $okRoots.Count) { $why = "The projects folder$(if ($Roots.Count -gt 1) { 's' }) $(($Roots | ForEach-Object { '"' + $_ + '"' }) -join ', ') do$(if ($Roots.Count -eq 1) { 'es' }) not exist on this computer." }
     elseif (-not $hasFolders) { $why = 'The projects folders have no folders in them.' }
     if ($why) {
-        Initialize-Theme ([string]$cfg.theme)
+        Initialize-Theme ([string]$cfg.theme) ([int]$cfg.zoom)
         $picks = @(Show-RootDialog { @(Find-ProjectRootCandidates) } $why $okRoots)
         if (-not $picks.Count) { exit 0 }
         $Roots = $picks; Set-ProjectRoots $picks
@@ -3839,7 +3951,7 @@ if ($All) {
     $onArrange = { param($style, $ignoreSaved) Invoke-ArrangeOpen ([string]$style) ([bool]$ignoreSaved) }
     $onGitOp = { param($op, $row, $form, $preset) try { Invoke-PickerGitOp ([string]$op) $row $form ([string]$preset) } catch { Write-AppLog "git $op crashed: $_ $($_.ScriptStackTrace)"; throw } }
     $onCascade = { param($self) Invoke-CascadeFront ([int64]$self) }
-    $actions = @{ Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; CostOn = $script:CostOn; CostAsk = ($null -eq $cfg.showCost -and -not $DryRun); SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; Health = { param($owner) Show-DataHealthDialog $owner }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p }; [bool]$p.Count } }
+    $actions = @{ Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; CostOn = $script:CostOn; CostAsk = ($null -eq $cfg.showCost -and -not $DryRun); SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; Health = { param($owner) Show-DataHealthDialog $owner }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p }; [bool]$p.Count } }
     $onIde = { param($paths) Invoke-OpenIde ([string[]]$paths) }
     # Refresh support: rescan the project folders (new/removed projects), then start Get-ProjectFacts for every project in a background
     # runspace and apply the finished result to the rows in place.
@@ -3908,7 +4020,7 @@ if ($All) {
         Restart = { Restart-App }
         Changelog = { Open-Changelog }
     }
-    Initialize-Theme ([string]$cfg.theme)
+    Initialize-Theme ([string]$cfg.theme) ([int]$cfg.zoom)
     [void](Show-FormsPicker $rows $Filter @($state.last) $onLaunch $onSwitch $getRunning ([int]$cfg.refreshSeconds) $onSaveLayout $onArrange $onGitOp $update $onIde $onCascade $actions $onFactsStart $onFactsDone)
     if (-not $DryRun) { Save-State }
 }
