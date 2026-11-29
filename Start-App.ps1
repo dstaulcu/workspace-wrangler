@@ -57,7 +57,7 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.11.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '1.11.1'   # bump on every release; the update check compares it with the latest GitHub release tag
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
 try {
@@ -1506,9 +1506,16 @@ public static class WoTheme {
     public static void SetZoom(int pct) {
         zoom = ClampZoom(pct);
         Form[] open; lock (forms) { open = forms.ToArray(); }
-        foreach (Form f in open) { if (!f.IsDisposed && f.IsHandleCreated) ApplyZoom(f); }
-        EventHandler h = Changed;
-        if (h != null) h(null, EventArgs.Empty);
+        // Freeze painting while the font, layout and list change, then repaint each window once (WM_SETREDRAW), so a zoom step is not drawn in pieces.
+        List<Form> frozen = new List<Form>();
+        foreach (Form f in open) { if (!f.IsDisposed && f.IsHandleCreated) { SendMessage(f.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); frozen.Add(f); } }
+        try {
+            foreach (Form f in frozen) ApplyZoom(f);
+            EventHandler h = Changed;
+            if (h != null) h(null, EventArgs.Empty);
+        } finally {
+            foreach (Form f in frozen) { if (!f.IsDisposed) { SendMessage(f.Handle, 0x000B, (IntPtr)1, IntPtr.Zero); f.Invalidate(true); } }
+        }
     }
 
     // Raised after the user zoomed with Ctrl+wheel or Ctrl+plus/minus/0 (not for SetZoom calls from code): the picker saves `zoom`.
