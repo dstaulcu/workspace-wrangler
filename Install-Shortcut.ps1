@@ -32,13 +32,14 @@ if (-not $SkipPrereqCheck) {
 }
 
 $script = Join-Path $PSScriptRoot 'Start-App.ps1'
-$psArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+# conhost --headless: with Windows Terminal as the default terminal, a plain hidden powershell.exe still leaves an empty terminal window behind.
+$psArgs = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
 if ($Project) { $psArgs += " -Project `"$Project`"" }
 
 $wt = (Get-Command wt.exe -ErrorAction SilentlyContinue).Source
 $sh = New-Object -ComObject WScript.Shell
 $lnk = $sh.CreateShortcut((Join-Path $Folder "$Name.lnk"))
-$lnk.TargetPath = 'powershell.exe'
+$lnk.TargetPath = Join-Path $env:SystemRoot 'System32\conhost.exe'
 $lnk.Arguments = $psArgs
 $lnk.WorkingDirectory = $PSScriptRoot
 $ico = Join-Path $PSScriptRoot 'assets\app.ico'

@@ -4,6 +4,11 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.10.1 - 2026-11-29
+
+### Fixed
+- **No leftover terminal window on launch.** With Windows Terminal as the default terminal, the Desktop shortcut left an empty "Workspace Wrangler" terminal window open behind the picker, because a hidden `powershell.exe` is not hidden there. The shortcut (and the restart after an update) now start PowerShell through `conhost.exe --headless`, which has no window at all. Run `Install-Shortcut.ps1` again to update an existing shortcut.
+
 ## 1.10.0 - 2026-11-27
 
 ### Added
