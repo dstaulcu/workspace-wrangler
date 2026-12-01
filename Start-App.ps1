@@ -57,7 +57,7 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.11.1'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '1.12.0'   # bump on every release; the update check compares it with the latest GitHub release tag
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
 try {
@@ -1150,6 +1150,34 @@ function Show-AddRemoteDialog($OwnerForm, [string]$ProjectName, [bool]$HasCommit
     $res = $dlg.ShowDialog($OwnerForm); $out = $null
     if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $out = [pscustomobject]@{ Provider = 'url'; Url = $txt.Text.Trim(); Push = ($chk.Enabled -and $chk.Checked) } }
     $dlg.Dispose(); $out
+}
+
+# Settings > Hidden folders...: the folder names hidden from the list (config `ignore`). Returns the names to keep hidden, or $null if cancelled.
+function Show-HiddenFoldersDialog($OwnerForm, [string[]]$Names) {
+    $dlg = New-ThemedForm
+    $dlg.Text = 'Hidden folders'; $dlg.ClientSize = New-Object System.Drawing.Size(420, 300)
+    $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.StartPosition = 'CenterParent'
+    $l = New-Object System.Windows.Forms.Label; $l.AutoSize = $false; $l.Location = New-Object System.Drawing.Point(12, 10); $l.Size = New-Object System.Drawing.Size(396, 34)
+    $l.Text = 'These folder names are left out of the project list. Select the ones to show again.'
+    $lb = New-Object System.Windows.Forms.ListBox; $lb.SelectionMode = 'MultiExtended'; $lb.Location = New-Object System.Drawing.Point(12, 48); $lb.Size = New-Object System.Drawing.Size(396, 200)
+    [void]$lb.Items.AddRange([object[]]@($Names))
+    $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Show again'; $ok.Location = New-Object System.Drawing.Point(208, 258); $ok.Size = New-Object System.Drawing.Size(100, 28)
+    $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.Location = New-Object System.Drawing.Point(318, 258); $cancel.Size = New-Object System.Drawing.Size(90, 28)
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.AcceptButton = $ok; $dlg.CancelButton = $cancel
+    $dlg.Controls.AddRange(@($l, $lb, $ok, $cancel))
+    $tip = New-ThemedToolTip
+    $tip.SetToolTip($ok, 'Remove the selected names from the hidden list. The picker restarts to list them again.')
+    $tip.SetToolTip($lb, 'Folder names saved as "ignore" in config.json. Hold Ctrl or Shift to select several.')
+    $ok.Add_Click({
+        if ($lb.SelectedItems.Count -eq 0) { [void][System.Windows.Forms.MessageBox]::Show($dlg, 'Select the folders to show again first.', 'Hidden folders', 'OK', 'Information'); return }
+        $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.Close()
+    }.GetNewClosure())
+    $res = $dlg.ShowDialog($OwnerForm); $out = $null
+    if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $gone = @($lb.SelectedItems | ForEach-Object { [string]$_ }); $out = @($Names | Where-Object { $gone -notcontains $_ }) }
+    $dlg.Dispose()
+    if ($null -eq $out) { return $null }
+    , $out
 }
 
 # Picker side of a Git menu action: confirm, run, then refresh the row's git info in place.
@@ -2940,6 +2968,16 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $paths = @(& $selRows | ForEach-Object { $_.Path })
         try { $status.Text = [string](& $OnIde $paths) } catch { $status.Text = "Could not open the IDE: $_" }
     }.GetNewClosure()
+    $actHide = {
+        $sel = @(& $selRows); if (-not $sel.Count) { return }
+        $names = @($sel | ForEach-Object { Split-Path -Leaf ([string]$_.Path) } | Select-Object -Unique)
+        [void](& $Actions.HideFolders $names)
+        # The setting is by folder name, so same-named folders in other project folders go too.
+        $gone = @($Rows | Where-Object { $names -contains (Split-Path -Leaf ([string]$_.Path)) })
+        foreach ($r in $gone) { [void]$ctx.Checked.Remove([string]$r.Path); $Rows.Remove($r) }
+        & $fill
+        $status.Text = "Hid $($names -join ', ') from the list. Settings > Hidden folders... shows them again."
+    }.GetNewClosure()
     $actExplorer = {
         foreach ($r in @(& $selRows)) { try { Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$($r.Path)`"" } catch { $status.Text = "Could not open Explorer: $_" } }
     }.GetNewClosure()
@@ -3018,6 +3056,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $rn = $s.Items.Add('Rename project...'); $rn.ToolTipText = 'Rename the project folder and carry its Claude history, preset and window position along. Close its terminal tabs first.'
         $rn.Enabled = ($sel.Count -eq 1); if ($sel.Count -ne 1) { $rn.ToolTipText = 'Select a single project to rename it.' }
         $rn.Tag = @{ Fn = $actRename; A = @() }; $rn.Add_Click($menuClick)
+        $hd = $s.Items.Add('Hide from list'); $hd.ToolTipText = 'Leave this folder out of the list (saved as "ignore" in config.json; nothing is deleted or changed in the folder). Settings > Hidden folders... brings it back.'
+        $hd.Tag = @{ Fn = $actHide; A = @() }; $hd.Add_Click($menuClick)
     }.GetNewClosure())
     $lv.ContextMenuStrip = $rowMenu
     # Settings: open the JSON files in the default editor (created from the example files if missing).
@@ -3027,6 +3067,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miLay = $menu.Items.Add('Save window layout (remember where open projects are)')
     $miUpd = $menu.Items.Add('Check for updates now')
     $miRoot = $menu.Items.Add('Projects folders...')
+    $miHidden = $menu.Items.Add('Hidden folders...')
     $miLog = $menu.Items.Add('Changelog (what changed in each version)')
     $miCost = $menu.Items.Add('Show project cost'); $miCost.CheckOnClick = $false
     $miTheme = New-Object System.Windows.Forms.ToolStripMenuItem 'Theme'; [void]$menu.Items.Add($miTheme)
@@ -3040,6 +3081,16 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miLay.ToolTipText = 'Remember where each open project window is; later launches put them back (per monitor setup).'
     $miUpd.ToolTipText = 'Look for a newer GitHub release now, even if you skipped it.'
     $miLog.ToolTipText = 'Open CHANGELOG.md: what changed in each version.'
+    $miHidden.ToolTipText = 'Folders you hid from the list (right-click > Hide from list). Choose which to show again.'
+    $miHidden.Add_Click({
+        $hidden = @(& $Actions.GetHidden)
+        if (-not $hidden.Count) { $status.Text = 'No folders are hidden. Right-click a project > Hide from list to hide one.'; return }
+        $keep = Show-HiddenFoldersDialog $form $hidden
+        if ($null -eq $keep) { return }
+        [void](& $Actions.SetHidden @($keep))
+        [void][System.Windows.Forms.MessageBox]::Show($form, "Those folders will be listed again.`n`nThe picker will restart to reload the list.", 'Done', 'OK', 'Information')
+        & $Update.Restart; $form.Close()
+    }.GetNewClosure())
     $miCfg.Add_Click({
         try {
             New-Item -ItemType Directory -Force -Path $ctx.ConfigDir | Out-Null
@@ -3958,7 +4009,7 @@ if ($All) {
     $onArrange = { param($style, $ignoreSaved) Invoke-ArrangeOpen ([string]$style) ([bool]$ignoreSaved) }
     $onGitOp = { param($op, $row, $form, $preset) try { Invoke-PickerGitOp ([string]$op) $row $form ([string]$preset) } catch { Write-AppLog "git $op crashed: $_ $($_.ScriptStackTrace)"; throw } }
     $onCascade = { param($self) Invoke-CascadeFront ([int64]$self) }
-    $actions = @{ Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; CostOn = $script:CostOn; CostAsk = ($null -eq $cfg.showCost -and -not $DryRun); SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; Health = { param($owner) Show-DataHealthDialog $owner }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p }; [bool]$p.Count } }
+    $actions = @{ Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; CostOn = $script:CostOn; CostAsk = ($null -eq $cfg.showCost -and -not $DryRun); SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p }; [bool]$p.Count } }
     $onIde = { param($paths) Invoke-OpenIde ([string[]]$paths) }
     # Refresh support: rescan the project folders (new/removed projects), then start Get-ProjectFacts for every project in a background
     # runspace and apply the finished result to the rows in place.
