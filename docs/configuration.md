@@ -23,7 +23,7 @@ All three files live in `~\.config\workspace_app\` (outside the repo, so updates
 | `projects` | string[] | `[]` | Individual folders that are projects themselves (not parents of projects), added to the list in addition to `roots`; handy for a one-off project in another place. Ignored when `-Root` is given. | |
 | `showCost` | bool | unset | Show the Cost column: each project's estimated API-equivalent Claude Code cost, computed from Claude Code's session files under `~\.claude\projects` (read-only; token counts kept in `costs.json`). Unset = the picker asks once; **Settings > Show project cost** sets it. Adds `costUsd` to `-List` when true. Prices: `assets/model-prices.json`, override in `~\.config\workspace_app\model-prices.json`. | |
 | `top` | int | `0` | Show only the N most recent; `0` = all (with `-All`: how many to launch, `0` = 15) | `-Top` |
-| `ignore` | string[] | `[]` | Folder names to skip | `-Ignore` |
+| `ignore` | string[] | `[]` | Folder names to leave out of the list (the name only, so it applies in every projects folder). Right-click a project > **Hide from list** adds to it; **Settings > Hidden folders...** shows them again. Nothing in the folders changes. | `-Ignore` |
 | `noiseDirs` | string[] | `.git`, `node_modules`, `.venv`, ... | Directories skipped when scanning a non-git project for its newest file | none |
 | `maxScanFiles` | int | `5000` | Max files examined per non-git project | none |
 | `maxScanDepth` | int | `6` | Max folder depth of that scan | none |

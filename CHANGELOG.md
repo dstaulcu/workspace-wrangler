@@ -4,6 +4,11 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.12.0 - 2026-11-30
+
+### Added
+- **Hide a folder from the list.** Right-click a project > **Hide from list** leaves it out (several selected at once work too); it disappears at once and is remembered as `ignore` in `config.json`. **Settings > Hidden folders...** shows chosen folders again. Nothing in the folders changes, and the setting is by folder name, so a same-named folder in another projects folder is hidden too.
+
 ## 1.11.1 - 2026-11-29
 
 ### Fixed
