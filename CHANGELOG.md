@@ -4,6 +4,12 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## Unreleased
+
+### Changed
+- **No more check boxes in the project list.** Select projects by clicking rows (Ctrl-click and Shift-click for several, Ctrl+A for every row shown). Every button and the right-click menu act only on selected rows you can see: when the filter or the state dropdown hides a selected row, it is unselected. Before, a ticked project hidden by the filter stayed selected, so a right-click > Launch in a filtered view could also start sessions for projects you couldn't see. (#20)
+- **Reopen last session replaces the pre-ticked rows.** Nothing starts out selected. Right-click the list (an empty part, or any row) > **Reopen last session** to launch the projects you launched last time; its tooltip lists them. A project made with **+ New project** is still selected when the list reloads, and no longer replaces your last session.
+
 ## 1.14.0 - 2026-12-02
 
 ### Added

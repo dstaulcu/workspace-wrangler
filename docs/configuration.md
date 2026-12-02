@@ -6,7 +6,7 @@ Three small files, each with one job:
 flowchart LR
     CFG["config.json<br/>global defaults"] --> RUN(("Run"))
     PRE["presets.json<br/>per-project overrides"] --> RUN
-    STA["state.json<br/>last selection<br/>(auto-written)"] --> RUN
+    STA["state.json<br/>last session<br/>(auto-written)"] --> RUN
     CLI["Command-line switches"] --> RUN
 ```
 
