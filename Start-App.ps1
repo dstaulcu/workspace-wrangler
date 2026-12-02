@@ -59,7 +59,7 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.13.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '1.14.0'   # bump on every release; the update check compares it with the latest GitHub release tag
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
 try {
@@ -499,6 +499,7 @@ function Initialize-WinApi {
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
 public static class WoWin {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [DllImport("shell32.dll")] public static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string id);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
@@ -3878,6 +3879,14 @@ function Show-RootDialog([scriptblock]$Scan, [string]$Message, [string[]]$Curren
     $dlg.Dispose()
     if ($logo) { $logo.Dispose() }
     $out
+}
+
+# ---------------------------------------------------------------- taskbar identity
+# Give the picker its own taskbar identity (AppUserModelID) so its taskbar button shows the app icon instead of the PowerShell one, and a shortcut
+# pinned to the taskbar (Install-Shortcut.ps1 -StartMenu, then right-click > Pin to taskbar) owns the running window. Install-Shortcut.ps1 stamps the
+# same id on its shortcuts: keep the formula in both files in step.
+if ($Picker -eq 'Forms' -and -not ($List -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $DryRun -or $Project.Count)) {
+    try { Initialize-WinApi; [void][WoWin]::SetCurrentProcessExplicitAppUserModelID(($AppName -replace '[^A-Za-z0-9]', '') + '.Picker') } catch { Write-AppLog "Could not set the taskbar identity: $_" }
 }
 
 # ---------------------------------------------------------------- one picker at a time

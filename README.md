@@ -32,7 +32,7 @@ More in the [tour](docs/tour.md). To try it without pointing it at your own proj
    ```powershell
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Shortcut.ps1
    ```
-   This puts one **Workspace Wrangler** shortcut on your Desktop.
+   This puts one **Workspace Wrangler** shortcut on your Desktop. To pin it to the taskbar, add `-StartMenu`: it also creates a Start Menu shortcut, and right-click > **Pin to taskbar** there gives a taskbar button with the Wrangler icon (Windows has no supported way for a script to pin for you). Run it again after updating from an older version so the shortcut carries the icon identity.
 3. Double-click **Workspace Wrangler**. Each subfolder of your projects folder is a project (you can use several folders; they merge into one list). The first time, the picker asks where your projects live: it suggests the folders your tools already use (where you opened projects in Claude Code or VS Code, found by reading their local history files; nothing is sent anywhere) and common ones such as `~\source\repos` or `~\src`, or you can **Browse...** to any folder, and it remembers the answer. Change them later under **Settings > Projects folders...**.
 
 To try it without installing: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Start-App.ps1`.
