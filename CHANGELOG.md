@@ -4,6 +4,11 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.14.0 - 2026-12-02
+
+### Added
+- **Taskbar icon.** The picker now has its own taskbar identity, so its taskbar button shows the Wrangler icon instead of the PowerShell one. `Install-Shortcut.ps1` stamps the same identity on its shortcuts, so a shortcut pinned to the taskbar owns the running window. New `-StartMenu` switch also creates a Start Menu shortcut: right-click it > **Pin to taskbar** (Windows has no supported way for a script to pin to the taskbar itself). Re-run `Install-Shortcut.ps1` once after updating, and unpin and re-pin an older taskbar pin.
+
 ## 1.13.0 - 2026-12-01
 
 ### Changed
