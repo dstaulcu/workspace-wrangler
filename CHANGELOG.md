@@ -4,6 +4,11 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.13.0 - 2026-12-01
+
+### Changed
+- **One picker at a time.** Starting the picker (Desktop or taskbar shortcut) while one is already open now raises and focuses that one, restoring it if it is minimized, instead of opening a second picker. A picker lost behind other windows is found again by clicking the shortcut. Launches with command-line switches (`-Project`, `-Filter`, `-Root` ...) and pickers on a different settings folder are not affected, and the picker's own restarts (after an update) still work.
+
 ## 1.12.0 - 2026-11-30
 
 ### Added
