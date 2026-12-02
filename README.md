@@ -98,6 +98,12 @@ The ledger is a small aggregate, so the raw files are only needed until they hav
 
 **Settings > Claude Code data health...** shows how long Claude Code keeps its session history (default 30 days, then it deletes them) and whether telemetry is on (names only, never endpoints). It explains what each retention length means for cost, resuming old sessions and any future usage review (see the [data flow](docs/data-flow.md)), and, only after you confirm and with a `settings.json.bak` backup, can set that one key. It never changes telemetry.
 
+## Claude status (optional)
+
+**Settings > Show Claude status** adds a **Status** column that says what Claude is doing in each open project: **working**, **needs you** (waiting for a permission, an answer or a plan approval, shown in bold orange) or **done** (finished its turn). Hover a value for when it changed and what Claude is waiting for, pick **Needs you (Claude)** in the state dropdown to see only those, and click the column header to sort the waiting ones to the top. While the picker is open (it can be minimized), a Windows notification tells you when a project needs you or is done, unless its terminal is already in front; click the notification to jump to that project's Claude tab. **Settings > Notify when a project needs you** turns just the notifications off.
+
+How it works: Claude sessions the Wrangler launches start with `claude --settings` pointing at a small hooks file in the Wrangler's own settings folder, so Claude Code calls `Write-ClaudeStatus.ps1` when you send a prompt, when it asks for something and when it finishes. That script writes a tiny status file per project next to your other Wrangler settings. Your own Claude Code settings are not changed, nothing is sent anywhere, and projects that were already open start reporting the next time you launch them. The idea comes from [Herdr](https://herdr.dev), which marks every agent as working, blocked or done.
+
 ## Updates
 
 On startup the picker checks GitHub **releases** (at most daily, without slowing startup; nothing happens until a release is published). When a newer one exists you can click **What's new**, **Update now** (in place, with backup and rollback; settings are kept) or **Skip this version**. After an update it offers to open the [changelog](CHANGELOG.md), which is also under **Settings > Changelog**. Turn the check off with `checkForUpdates: false`.
