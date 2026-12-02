@@ -5,8 +5,8 @@
     Projects that are already open are brought to the front instead of being opened twice.
 
 .DESCRIPTION
-    Interactive (default): WinForms picker with filter, pre-checked last
-    selection, branch/dirty columns. Use -Picker Grid for plain Out-GridView.
+    Interactive (default): WinForms picker with filter, branch/dirty columns
+    and a Reopen last session action. Use -Picker Grid for plain Out-GridView.
 
     Command-line use (no UI):
       -List                      print all projects as JSON and exit (launches nothing)
@@ -15,7 +15,7 @@
       add -DryRun to print the wt command line instead of launching
 
     Settings live in ~\.config\workspace_app\: config.json (defaults; switches/parameters override it),
-    presets.json (per-project overrides) and state.json (last selection).
+    presets.json (per-project overrides) and state.json (last launched projects).
 
 .PARAMETER Root       Folder whose immediate subfolders are projects.
 .PARAMETER Top        Limit list/picker to the N most recent (0 = all). With -All: how many to launch (default 15).
@@ -139,11 +139,12 @@ $wantColor = (-not $NoColor) -and [bool]$cfg.tabColors
 $Project = @($Project | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 $stateFile = Join-Path $ConfigDir 'state.json'
-$state = @{ last = @(); pending = @{} }   # pending: project path -> message for Claude on its next launch
+$state = @{ last = @(); select = @(); pending = @{} }   # last: projects launched last time; select: rows to select once on the next start (New project); pending: project path -> message for Claude on its next launch
 if (Test-Path -LiteralPath $stateFile) {
     try {
         $s = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
         $state.last = @($s.last | Where-Object { $_ })
+        $state.select = @($s.select | Where-Object { $_ })
         if ($s.lastUpdateCheck) { $state.lastUpdateCheck = [string]$s.lastUpdateCheck }
         if ($s.skipVersion) { $state.skipVersion = [string]$s.skipVersion }
         if ($s.update) { $state.update = $s.update }
@@ -151,7 +152,7 @@ if (Test-Path -LiteralPath $stateFile) {
     } catch { Write-Warning "Could not parse state.json: $_" }
 }
 function Save-State {
-    try { New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null; ([pscustomobject]@{ last = @($state.last); lastUpdateCheck = $state.lastUpdateCheck; skipVersion = $state.skipVersion; update = $state.update; pending = $state.pending } | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $stateFile -Encoding UTF8 }
+    try { New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null; ([pscustomobject]@{ last = @($state.last); select = @($state.select); lastUpdateCheck = $state.lastUpdateCheck; skipVersion = $state.skipVersion; update = $state.update; pending = $state.pending } | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $stateFile -Encoding UTF8 }
     catch { Write-Warning "Could not save state.json: $_" }
 }
 
@@ -2420,7 +2421,7 @@ function New-TabClause([string]$Title, [string]$Dir, [string]$Command, [string]$
 # list of open projects comes from $GetRunning (all scriptblocks defined in the main script,
 # because WinForms handlers are closures that can't see script-scope state or functions).
 function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
-                          [scriptblock]$OnLaunch, [scriptblock]$OnSwitch, [scriptblock]$GetRunning, [int]$RefreshSeconds = 0, [scriptblock]$OnSaveLayout, [scriptblock]$OnArrange, [scriptblock]$OnGitOp, [hashtable]$Update, [scriptblock]$OnIde, [scriptblock]$OnCascade, [hashtable]$Actions, [scriptblock]$OnFactsStart, [scriptblock]$OnFactsDone) {
+                          [scriptblock]$OnLaunch, [scriptblock]$OnSwitch, [scriptblock]$GetRunning, [int]$RefreshSeconds = 0, [scriptblock]$OnSaveLayout, [scriptblock]$OnArrange, [scriptblock]$OnGitOp, [hashtable]$Update, [scriptblock]$OnIde, [scriptblock]$OnCascade, [hashtable]$Actions, [scriptblock]$OnFactsStart, [scriptblock]$OnFactsDone, [string[]]$LastSession) {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -2428,7 +2429,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $AppName = $AppName; $AppShortName = $AppShortName
     $ctx = @{
         Rebuilding = $false
-        Checked = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        Sel     = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)   # paths of the selected rows (always rows that are shown)
         Running = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
         Clock   = [System.Diagnostics.Stopwatch]::StartNew()
         Remote  = @{}
@@ -2441,7 +2442,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         Themed  = [bool]('WoTheme' -as [type])   # light/dark support loaded (Initialize-Theme); colors then come from [WoTheme]
     }
     foreach ($r in $Rows) { if ($r.RemoteUrl) { $ctx.Remote[$r.Path] = $r.RemoteUrl } }
-    foreach ($p in $Preselect)    { [void]$ctx.Checked.Add($p) }
+    foreach ($p in $Preselect)    { [void]$ctx.Sel.Add($p) }   # e.g. a project just made with New project; nothing else starts selected
+    $ctx.LastSession = @($LastSession | Where-Object { $_ })
 
     $form = New-ThemedForm
     $iconFile = Join-Path $PSScriptRoot 'assets\app.ico'
@@ -2461,11 +2463,11 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $stateBox.DropDownStyle = 'DropDownList'; $stateBox.Location = New-Object System.Drawing.Point(308, 12); $stateBox.Width = 124
     [void]$stateBox.Items.AddRange(@('All projects', 'Dirty (uncommitted)', 'Clean', 'Open in terminal', 'Not open', 'Not a git repo')); $stateBox.SelectedIndex = 0
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = 'Tick or Ctrl/Shift-click projects, then Launch or Switch.'
+    $hint.Text = 'Click or Ctrl/Shift-click projects, then Launch or right-click.'
     $hint.Location = New-Object System.Drawing.Point(546, 16); $hint.AutoSize = $true
 
     $lv = New-Object System.Windows.Forms.ListView
-    $lv.View = 'Details'; $lv.CheckBoxes = $true; $lv.FullRowSelect = $true; $lv.GridLines = $true; $lv.HideSelection = $false
+    $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.GridLines = $true; $lv.HideSelection = $false
     $lv.Location = New-Object System.Drawing.Point(12, 44); $lv.Size = New-Object System.Drawing.Size(1126, 500)
     $lv.Anchor = 'Top,Bottom,Left,Right'
     # Path comes before the git-only columns (Branch, State, Remote) because not every project is a repo.
@@ -2657,8 +2659,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
 
     $ctrlTip = New-ThemedToolTip
     $ctrlTip.InitialDelay = 400; $ctrlTip.AutoPopDelay = 12000
-    $ctrlTip.SetToolTip($btnNew, 'Create a new project folder in your projects folder: optionally run git init, add a README and open it in your IDE. The list reloads with it pre-checked.')
-    $ctrlTip.SetToolTip($filterBox, 'Type to narrow the list by project name, path or branch. Selected projects stay selected while you filter. Esc clears it.')
+    $ctrlTip.SetToolTip($btnNew, 'Create a new project folder in your projects folder: optionally run git init, add a README and open it in your IDE. The list reloads with it selected.')
+    $ctrlTip.SetToolTip($filterBox, 'Type to narrow the list by project name, path or branch. Selected projects the filter hides are unselected, so nothing hidden is ever launched. Esc clears it.')
     $ctrlTip.SetToolTip($btnClearFilter, 'Clear the filter (Esc in the filter box).')
     $ctrlTip.SetToolTip($stateBox, 'Show only projects in a given state: dirty (uncommitted changes), clean, open in a terminal, not open, or not a git repo. Combines with the text filter. Click a column header to sort.')
     $ctrlTip.SetToolTip($btnSettings, 'Edit config.json (global defaults) or presets.json (per-project overrides) in your default editor (changes apply the next time the picker starts), or save the positions of your open project windows so Launch restores them. Theme switches between light and dark.')
@@ -2674,21 +2676,19 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
 
     $green = [System.Drawing.Color]::FromArgb(222, 245, 226)   # light-only fallback when theme support did not load
 
-    # One selection, shown two ways: a row is selected exactly when its box is ticked ($ctx.Checked is the single source of truth, so
-    # it also survives filtering and sorting). Ticking highlights the row; Ctrl/Shift-clicking rows ticks them. Every action uses this set.
+    # The selection is the highlighted rows ($ctx.Sel, kept in step with the list). It only ever holds rows that are shown: when the
+    # filter or the state dropdown hides a selected row, the row is unselected, so no action can reach a project you can't see.
+    # It survives sorting and background refreshes. Every button and the right-click menu act on this set.
     $setSelection = {
         param($paths)
-        $want = New-Object 'System.Collections.Generic.HashSet[string]'
+        $want = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
         foreach ($p in @($paths)) { if ($p) { [void]$want.Add([string]$p) } }
-        $ctx.Checked.Clear(); foreach ($p in $want) { [void]$ctx.Checked.Add($p) }
+        $ctx.Sel.Clear()
         $ctx.Syncing = $true
-        try { foreach ($i in $lv.Items) { $on = $want.Contains([string]$i.Tag); $i.Checked = $on; $i.Selected = $on } } finally { $ctx.Syncing = $false }
+        try { foreach ($i in $lv.Items) { $on = $want.Contains([string]$i.Tag); $i.Selected = $on; if ($on) { [void]$ctx.Sel.Add([string]$i.Tag) } } } finally { $ctx.Syncing = $false }
     }.GetNewClosure()
     $showSel = {
-        $vis = 0; foreach ($i in $lv.Items) { if ($i.Checked) { $vis++ } }
-        $hid = $ctx.Checked.Count - $vis
-        $t = '{0} selected' -f $ctx.Checked.Count; if ($hid -gt 0) { $t += " ($hid hidden by the filter)" }
-        $status.Text = $t + '.'
+        $status.Text = '{0} selected.' -f $ctx.Sel.Count
     }.GetNewClosure()
 
     # Rebuild the list (newest activity first); keeps the selection.
@@ -2697,7 +2697,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         # Cell colors for the current theme (the light values are the original ones).
         if ($ctx.Themed) { $cField = [WoTheme]::Field; $cText = [WoTheme]::FieldFore; $cOpen = [WoTheme]::OpenRow; $cWarn = [WoTheme]::Warn; $cLink = [WoTheme]::Link }
         else { $cField = [System.Drawing.SystemColors]::Window; $cText = [System.Drawing.SystemColors]::WindowText; $cOpen = $green; $cWarn = [System.Drawing.Color]::FromArgb(196, 98, 0); $cLink = [System.Drawing.Color]::FromArgb(0, 102, 204) }
-        $sel = @($lv.SelectedItems | ForEach-Object { [string]$_.Tag })
+        $shown = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
         $lv.BeginUpdate(); $lv.Items.Clear()
         $f = $filterBox.Text.Trim()
         $sf = $stateBox.SelectedIndex
@@ -2750,11 +2750,12 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
                 $it.SubItems[$ctx.RemoteCol].ForeColor = $cLink
                 $it.SubItems[$ctx.RemoteCol].Font =New-Object System.Drawing.Font($lv.Font, [System.Drawing.FontStyle]::Underline)
             }
-            $it.Checked = $ctx.Checked.Contains($r.Path)
-            [void]$lv.Items.Add($it)
-            if ($ctx.Checked.Contains([string]$r.Path)) { $it.Selected = $true }
+            [void]$lv.Items.Add($it); [void]$shown.Add([string]$r.Path)
+            if ($ctx.Sel.Contains([string]$r.Path)) { $it.Selected = $true }
         }
         $lv.EndUpdate()
+        # Rows the filter now hides leave the selection.
+        foreach ($p in @($ctx.Sel)) { if (-not $shown.Contains([string]$p)) { [void]$ctx.Sel.Remove($p) } }
         $ctx.Rebuilding = $false
     }.GetNewClosure()
 
@@ -2773,7 +2774,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $timer.Add_Tick({ $timer.Stop(); & $refresh }.GetNewClosure())
 
     # Background refresh: re-check open tabs every $RefreshSeconds seconds (0 = off). The list is only rebuilt
-    # when the set of open projects actually changed, so highlight, checks and scroll position aren't disturbed.
+    # when the set of open projects actually changed, so the selection and scroll position aren't disturbed.
     $bgTimer = New-Object System.Windows.Forms.Timer
     if ($RefreshSeconds -gt 0) {
         $bgTimer.Interval = [Math]::Max(5, $RefreshSeconds) * 1000
@@ -2843,55 +2844,25 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $stTimer.Start()
     }
 
-    $lv.Add_ItemChecked({
-        param($s, $e)
-        if ($ctx.Rebuilding -or $ctx.Syncing) { return }
-        if ($e.Item.Checked) { [void]$ctx.Checked.Add([string]$e.Item.Tag) } else { [void]$ctx.Checked.Remove([string]$e.Item.Tag) }
-        $ctx.Syncing = $true; try { $e.Item.Selected = $e.Item.Checked } finally { $ctx.Syncing = $false }   # ticking highlights the row
-        & $showSel
-    }.GetNewClosure())
     $lv.Add_ItemSelectionChanged({
         param($s, $e)
-        if ($ctx.Rebuilding -or $ctx.Syncing -or $ctx.BoxClick) { return }
-        if ($e.IsSelected) { [void]$ctx.Checked.Add([string]$e.Item.Tag) } else { [void]$ctx.Checked.Remove([string]$e.Item.Tag) }
-        $ctx.Syncing = $true; try { $e.Item.Checked = $e.IsSelected } finally { $ctx.Syncing = $false }   # highlighting ticks the row
+        if ($ctx.Rebuilding -or $ctx.Syncing) { return }
+        if ($e.IsSelected) { [void]$ctx.Sel.Add([string]$e.Item.Tag) } else { [void]$ctx.Sel.Remove([string]$e.Item.Tag) }
         & $showSel
     }.GetNewClosure())
-    # A click on a check box is about that row only. Windows toggles the box of EVERY highlighted row when you click the box of a
-    # highlighted one, and here every ticked row is highlighted, so unticking one unticked them all; it can also drop the other
-    # highlights. So while a check box is being clicked, other rows' check changes are refused (ItemCheck), selection changes are
-    # ignored, and on release the highlight is set back to match the ticks.
-    $lv.Add_MouseDown({
-        param($s, $e)
-        $ctx.BoxClick = $false; $ctx.BoxIndex = -1
-        if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
-        $hit = $lv.HitTest($e.X, $e.Y)
-        if ($hit.Item -and ($hit.Location -band [System.Windows.Forms.ListViewHitTestLocations]::StateImage)) { $ctx.BoxClick = $true; $ctx.BoxIndex = $hit.Item.Index }
-    }.GetNewClosure())
-    $lv.Add_ItemCheck({
-        param($s, $e)
-        if ($ctx.BoxClick -and $e.Index -ne $ctx.BoxIndex) { $e.NewValue = $e.CurrentValue }
-    }.GetNewClosure())
-    $endBoxClick = {
-        if (-not $ctx.BoxClick) { return }
-        $ctx.BoxClick = $false; $ctx.BoxIndex = -1
-        & $setSelection @($ctx.Checked); & $showSel
-    }.GetNewClosure()
-    $lv.Add_MouseUp($endBoxClick)
-    $lv.Add_MouseClick($endBoxClick)   # in case the list reports only the click
     # Right-click acts on the selection: on an unselected row it first selects just that row; on empty space it clears the selection.
     $lv.Add_MouseDown({
         param($s, $e)
         if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Right) { return }
         $hit = $lv.HitTest($e.X, $e.Y)
-        if ($hit.Item) { if (-not $ctx.Checked.Contains([string]$hit.Item.Tag)) { & $setSelection @([string]$hit.Item.Tag); & $showSel } }
+        if ($hit.Item) { if (-not $ctx.Sel.Contains([string]$hit.Item.Tag)) { & $setSelection @([string]$hit.Item.Tag); & $showSel } }
         else { & $setSelection @(); & $showSel }
     }.GetNewClosure())
-    # Ctrl+A selects every project shown (anything already selected but hidden by the filter stays selected).
+    # Ctrl+A selects every project shown (and only those).
     $lv.Add_KeyDown({
         param($s, $e)
         if ($e.Control -and $e.KeyCode -eq [System.Windows.Forms.Keys]::A) {
-            & $setSelection (@($ctx.Checked) + @($lv.Items | ForEach-Object { [string]$_.Tag })); & $showSel; $e.SuppressKeyPress = $true
+            & $setSelection @($lv.Items | ForEach-Object { [string]$_.Tag }); & $showSel; $e.SuppressKeyPress = $true
         }
     }.GetNewClosure())
     $filterBox.Add_TextChanged({ & $fill }.GetNewClosure())
@@ -2933,9 +2904,9 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $sorted = @($Rows | Sort-Object LastActiveDt -Descending)
         if ($Rows -is [System.Collections.IList] -and -not $Rows.IsFixedSize) { $Rows.Clear(); $Rows.AddRange($sorted) } else { for ($i = 0; $i -lt $sorted.Count; $i++) { $Rows[$i] = $sorted[$i] } }
         foreach ($r in $Rows) { if ($r.RemoteUrl) { $ctx.Remote[$r.Path] = $r.RemoteUrl } else { [void]$ctx.Remote.Remove($r.Path) } }
-        # Forget checked paths and remote links of projects that no longer exist (deleted while the picker was open).
+        # Forget selected paths and remote links of projects that no longer exist (deleted while the picker was open).
         $live = @{}; foreach ($r in $Rows) { $live[[string]$r.Path] = $true }
-        foreach ($p in @($ctx.Checked)) { if (-not $live.ContainsKey([string]$p)) { [void]$ctx.Checked.Remove($p) } }
+        foreach ($p in @($ctx.Sel)) { if (-not $live.ContainsKey([string]$p)) { [void]$ctx.Sel.Remove($p) } }
         foreach ($k in @($ctx.Remote.Keys)) { if (-not $live.ContainsKey([string]$k)) { [void]$ctx.Remote.Remove($k) } }
         & $fill
         $extra = ''; if ($res -and ($res.Added -or $res.Removed)) { $extra = " ($($res.Added) new, $($res.Removed) gone)" } elseif ($res -and $res.Skipped) { $extra = ' (folders not rescanned: the list was narrowed by a command-line switch)' }
@@ -2983,7 +2954,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $ctx.GitTargets = @(Get-GitTargets)
     $ctx.GitRow = {
         $path = ''
-        if ($lv.SelectedItems.Count -gt 0) { $path = [string]$lv.SelectedItems[0].Tag } elseif ($ctx.Checked.Count -gt 0) { $path = [string]@($ctx.Checked)[0] }
+        if ($lv.SelectedItems.Count -gt 0) { $path = [string]$lv.SelectedItems[0].Tag } elseif ($ctx.Sel.Count -gt 0) { $path = [string]@($ctx.Sel)[0] }
         if (-not $path) { return $null }
         $Rows | Where-Object { $_.Path -eq $path } | Select-Object -First 1
     }.GetNewClosure()
@@ -3076,7 +3047,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $ctx.IdeCmd = [string]$cfg.ide; if (-not $ctx.IdeCmd) { $ctx.IdeCmd = 'code' }
     $ctx.IdeName = Get-IdeDisplayName $ctx.IdeCmd
     $selRows = {
-        @($Rows | Where-Object { $ctx.Checked.Contains([string]$_.Path) })
+        @($Rows | Where-Object { $ctx.Sel.Contains([string]$_.Path) })
     }.GetNewClosure()
     $doLaunch = {
         param($mode, $fresh, $force, $session, $extra)
@@ -3104,6 +3075,28 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         } else { $status.Text = 'Cancelled.' }
     }.GetNewClosure()
     $actNewProject = { & $reloadAfter (& $Actions.NewProject $form) }.GetNewClosure()
+    # Reopen last session: the projects you launched last time (state.json "last"), launched only when you ask for it.
+    $ctx.LastRows = {
+        $want = @($ctx.LastSession)
+        @($Rows | Where-Object { $want -contains [string]$_.Path })
+    }.GetNewClosure()
+    $actReopen = {
+        $paths = @(& $ctx.LastRows | ForEach-Object { $_.Path })
+        if (-not $paths.Count) { $status.Text = 'No last session to reopen.'; return }
+        try { & $OnLaunch $paths $false $false } catch { $status.Text = "Launch failed: $_"; return }
+        $status.Text = 'Reopened {0} project(s) from your last session. Rechecking open tabs shortly...' -f $paths.Count
+        $timer.Stop(); $timer.Start()
+    }.GetNewClosure()
+    $addReopen = {
+        param($items)
+        $last = @(& $ctx.LastRows); if (-not $last.Count) { return }
+        if ($items.Count) { [void]$items.Add('-') }
+        $mi = $items.Add("Reopen last session ($($last.Count))")
+        $names = @($last | ForEach-Object { $_.Name }); $more = ''
+        if ($names.Count -gt 12) { $more = " and $($names.Count - 12) more"; $names = $names[0..11] }
+        $mi.ToolTipText = "Launch the projects you launched last time: $($names -join ', ')$more. Projects already open are brought to the front."
+        $mi.Tag = @{ Fn = $actReopen; A = @() }; $mi.Add_Click($menuClick)
+    }.GetNewClosure()
     $actRename = {
         $r = @(& $selRows)[0]; if (-not $r) { return }
         & $reloadAfter (& $Actions.RenameProject $r $form)
@@ -3123,7 +3116,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         [void](& $Actions.HideFolders $names)
         # The setting is by folder name, so same-named folders in other project folders go too.
         $gone = @($Rows | Where-Object { $names -contains (Split-Path -Leaf ([string]$_.Path)) })
-        foreach ($r in $gone) { [void]$ctx.Checked.Remove([string]$r.Path); $Rows.Remove($r) }
+        foreach ($r in $gone) { [void]$ctx.Sel.Remove([string]$r.Path); $Rows.Remove($r) }
         & $fill
         $status.Text = "Hid $($names -join ', ') from the list. Settings > Hidden folders... shows them again."
     }.GetNewClosure()
@@ -3138,9 +3131,10 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         param($s, $e)
         $s.Items.Clear()
         $sel = @(& $selRows)
-        if (-not $sel.Count) {   # right-click on empty space: just the New project item
+        if (-not $sel.Count) {   # right-click on empty space: New project, and Reopen last session when there is one
             $np = $s.Items.Add('New project...'); $np.ToolTipText = 'Create a new project folder in your projects folder (optionally git init, README, open in IDE).'
             $np.Tag = @{ Fn = $actNewProject; A = @() }; $np.Add_Click($menuClick)
+            & $addReopen $s.Items
             return
         }
         $title = $(if ($sel.Count -eq 1) { $sel[0].Name } else { "$($sel.Count) selected projects" })
@@ -3207,6 +3201,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $rn.Tag = @{ Fn = $actRename; A = @() }; $rn.Add_Click($menuClick)
         $hd = $s.Items.Add('Hide from list'); $hd.ToolTipText = 'Leave this folder out of the list (saved as "ignore" in config.json; nothing is deleted or changed in the folder). Settings > Hidden folders... brings it back.'
         $hd.Tag = @{ Fn = $actHide; A = @() }; $hd.Add_Click($menuClick)
+        & $addReopen $s.Items   # also here, so it's reachable when the list has no empty space to right-click
     }.GetNewClosure())
     $lv.ContextMenuStrip = $rowMenu
     # Settings: open the JSON files in the default editor (created from the example files if missing).
@@ -3345,7 +3340,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $btnSettings.Add_Click({ $menu.Show($btnSettings, (New-Object System.Drawing.Point(0, $btnSettings.Height))) }.GetNewClosure())
     $btnSwitch.Add_Click({
         $path = ''
-        if ($lv.SelectedItems.Count -gt 0) { $path = [string]$lv.SelectedItems[0].Tag } elseif ($ctx.Checked.Count -gt 0) { $path = [string]@($ctx.Checked)[0] }
+        if ($lv.SelectedItems.Count -gt 0) { $path = [string]$lv.SelectedItems[0].Tag } elseif ($ctx.Sel.Count -gt 0) { $path = [string]@($ctx.Sel)[0] }
         if (-not $path) { $status.Text = 'Select a project first, then Switch.'; return }
         $name = ($Rows | Where-Object { $_.Path -eq $path } | Select-Object -First 1).Name
         if (& $OnSwitch $name) {
@@ -3355,16 +3350,20 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         }
     }.GetNewClosure())
     $btnIde.Add_Click({
-        $paths = @($ctx.Checked)
+        $paths = @($ctx.Sel)
         if ($paths.Count -eq 0) { $status.Text = 'Select a project first, then IDE.'; return }
         try { $status.Text = [string](& $OnIde $paths) } catch { $status.Text = "Could not open the IDE: $_" }
     }.GetNewClosure())
     $btnGo.Add_Click({
-        if ($ctx.Checked.Count -eq 0) { $status.Text = 'Select at least one project to launch.'; return }
-        $paths = @($ctx.Checked)
+        if ($ctx.Sel.Count -eq 0) {
+            $m = 'Select at least one project to launch.'
+            if (@(& $ctx.LastRows).Count) { $m += ' Right-click an empty part of the list (or any row) for Reopen last session.' }
+            $status.Text = $m; return
+        }
+        $paths = @($ctx.Sel)
         $force = [bool]([System.Windows.Forms.Control]::ModifierKeys -band [System.Windows.Forms.Keys]::Shift)   # Shift+Launch = open a new copy even if already open
         & $OnLaunch $paths $false $force
-        $ctx.Checked.Clear()
+        $ctx.Sel.Clear()
         & $fill
         $status.Text = 'Launched {0} project(s). Rechecking open tabs shortly...' -f $paths.Count
         $timer.Stop(); $timer.Start()
@@ -3376,6 +3375,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $form.Add_Shown({
         $form.TopMost = $true; $form.Activate(); $form.TopMost = $false
         $filterBox.Focus(); & $refresh
+        $nLast = @(& $ctx.LastRows).Count
+        if ($nLast -and $ctx.Sel.Count -eq 0) { $status.Text += " Right-click the list for Reopen last session ($nLast project(s))." }
         # Project cost: ask once (opt-in); when on, a background refresh fills the column (also re-reads git state).
         if ($Actions -and $Actions.CostAsk) {
             $q = "Show what each project has cost?`n`n$AppName can estimate each project's Claude Code cost from the session files Claude Code keeps on this computer (under ~\.claude\projects). It only reads them, keeps just token counts and model names in its own settings folder, and sends nothing anywhere.`n`nYou can change this any time under Settings > Show project cost."
@@ -3404,7 +3405,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
                 }.GetNewClosure())
                 # Make the hotkey discoverable in the app itself.
                 $hotText = [string]$cfg.hotkey
-                $hint.Text = "Tick or Ctrl/Shift-click projects, then Launch or Switch.  Hotkey: $hotText cascades all workspaces."
+                $hint.Text = "Click or Ctrl/Shift-click projects, then Launch or right-click.  Hotkey: $hotText cascades all workspaces."
                 if ($ctx.CascadeItem) { $ctx.CascadeItem.ShortcutKeyDisplayString = $hotText }
                 $ctrlTip.SetToolTip($btnArrange, ($ctrlTip.GetToolTip($btnArrange) + " Hotkey $hotText cascades all open workspaces from anywhere and brings this window up on top (works while the picker is open)."))
             } else { $hk = $null; $ctx.HotkeyNote = "Hotkey $($cfg.hotkey) is already used by another program." }
@@ -3637,7 +3638,7 @@ function Show-RenameDialog($OwnerForm, $Row) {
     $naming.Text = "Tip: a noun-verb name reads well, e.g. page-distill or log-triage."
     $err = New-Object System.Windows.Forms.Label; $err.ForeColor = [System.Drawing.Color]::Firebrick; $err.Location = New-Object System.Drawing.Point(12, 58); $err.Size = New-Object System.Drawing.Size(448, 20)
     $info = New-Object System.Windows.Forms.Label; $info.Location = New-Object System.Drawing.Point(12, 84); $info.Size = New-Object System.Drawing.Size(448, 112)
-    $info.Text = "The folder is renamed in place ($parent).`n`nAlso updated so nothing is lost: its Claude conversation history (so --continue keeps working), its entry in presets.json, its saved window position and the remembered selection.`n`nClose its terminal tabs and IDE window first."
+    $info.Text = "The folder is renamed in place ($parent).`n`nAlso updated so nothing is lost: its Claude conversation history (so --continue keeps working), its entry in presets.json, its saved window position and its place in your last session.`n`nClose its terminal tabs and IDE window first."
     $chk = New-Object System.Windows.Forms.CheckBox; $chk.Text = 'Tell Claude about the rename the next time I launch this project'; $chk.Checked = $true; $chk.AutoSize = $true; $chk.Location = New-Object System.Drawing.Point(12, 202)
     $note = New-Object System.Windows.Forms.TextBox; $note.Multiline = $true; $note.ScrollBars = 'Vertical'; $note.Location = New-Object System.Drawing.Point(12, 228); $note.Size = New-Object System.Drawing.Size(448, 82)
     $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Rename'; $ok.Location = New-Object System.Drawing.Point(274, 326); $ok.Size = New-Object System.Drawing.Size(90, 28)
@@ -3673,7 +3674,7 @@ function Show-RenameDialog($OwnerForm, $Row) {
     $dlg.Dispose(); $out
 }
 
-# Creates the folder (+ optional git init / README) under the projects root and remembers it as the selection. { Ok, Message, Path }.
+# Creates the folder (+ optional git init / README) under the projects root and selects it when the picker restarts. { Ok, Message, Path }.
 function Invoke-NewProject($Opts) {
     $r = [pscustomobject]@{ Ok = $false; Message = ''; Path = '' }
     $parent = [string]$Opts.Parent; if (-not $parent) { $parent = [string]@($Roots)[0] }
@@ -3685,7 +3686,7 @@ function Invoke-NewProject($Opts) {
     $notes = @("Created $path")
     if ($Opts.GitInit) { $g = Invoke-GitOp 'init' $path $null; if ($g.Ok) { $notes += 'initialized git' } else { $notes += "git init failed ($($g.Message))" } }
     if ($Opts.Readme) { try { Set-Content -LiteralPath (Join-Path $path 'README.md') -Value "# $($Opts.Name)`r`n" -Encoding UTF8; $notes += 'added README.md' } catch { $notes += "README failed: $_" } }
-    $state.last = @($path); Save-State           # pre-checked in the list after the picker restarts
+    $state.select = @($path); Save-State         # selected in the list after the picker restarts (last session is left alone)
     if ($Opts.OpenIde) { $notes += (Invoke-OpenIde @($path)) }
     $r.Ok = $true; $r.Message = ($notes -join '; ') + '.'
     $r
@@ -3727,6 +3728,7 @@ function Invoke-RenameProject($Row, [string]$NewName, [string]$Note = '') {
         } catch { $notes += "could not update layouts.json ($_)" }
     }
     $state.last = @($state.last | ForEach-Object { if ($_ -ieq $old) { $new } else { $_ } })
+    $state.select = @($state.select | ForEach-Object { if ($_ -ieq $old) { $new } else { $_ } })
     if ($state.pending.ContainsKey($old)) { $state.pending.Remove($old) }
     if ($Note.Trim()) { $state.pending[$new] = $Note.Trim(); $notes += 'Claude will be told about the rename on its next launch' }
     Save-State
@@ -4300,6 +4302,9 @@ if ($All) {
         Changelog = { Open-Changelog }
     }
     Initialize-Theme ([string]$cfg.theme) ([int]$cfg.zoom)
-    [void](Show-FormsPicker $rows $Filter @($state.last) $onLaunch $onSwitch $getRunning ([int]$cfg.refreshSeconds) $onSaveLayout $onArrange $onGitOp $update $onIde $onCascade $actions $onFactsStart $onFactsDone)
+    # Select once whatever New project asked for, then forget it (so a later restart doesn't select it again).
+    $preselect = @($state.select)
+    if ($preselect.Count) { $state.select = @(); if (-not $DryRun) { Save-State } }
+    [void](Show-FormsPicker $rows $Filter $preselect $onLaunch $onSwitch $getRunning ([int]$cfg.refreshSeconds) $onSaveLayout $onArrange $onGitOp $update $onIde $onCascade $actions $onFactsStart $onFactsDone @($state.last))
     if (-not $DryRun) { Save-State }
 }

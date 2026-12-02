@@ -9,6 +9,10 @@ version when you release.
 ### Added
 - **Claude status (opt-in).** **Settings > Show Claude status** adds a **Status** column: **working**, **needs you** (Claude is waiting for a permission, an answer or a plan approval) or **done**, for each open project, with a hover that says since when and what Claude is waiting for, a **Needs you (Claude)** entry in the state dropdown and sorting by status. A Windows notification says when a project needs you or is done (not for the project whose terminal is in front); click it to switch to that project's Claude tab, or turn it off under **Settings > Notify when a project needs you**. Claude sessions launched from the picker load a few Claude Code hooks from `status-hooks.json` in the settings folder (`claude --settings`), which run the new `Write-ClaudeStatus.ps1`; your Claude Code `settings.json` is not changed and nothing is sent anywhere. `-List` adds `claudeStatus`. New settings `showStatus` (default off) and `statusNotify`. Inspired by [Herdr](https://herdr.dev). (#17)
 
+### Changed
+- **No more check boxes in the project list.** Select projects by clicking rows (Ctrl-click and Shift-click for several, Ctrl+A for every row shown). Every button and the right-click menu act only on selected rows you can see: when the filter or the state dropdown hides a selected row, it is unselected. Before, a ticked project hidden by the filter stayed selected, so a right-click > Launch in a filtered view could also start sessions for projects you couldn't see. (#20)
+- **Reopen last session replaces the pre-ticked rows.** Nothing starts out selected. Right-click the list (an empty part, or any row) > **Reopen last session** to launch the projects you launched last time; its tooltip lists them. A project made with **+ New project** is still selected when the list reloads, and no longer replaces your last session.
+
 ## 1.14.0 - 2026-12-02
 
 ### Added
