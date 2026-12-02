@@ -75,6 +75,7 @@ $cfg = @{
     checkForUpdates = $true; updateCheckHours = 24; updateRepo = $AppRepo
     gitOpsOrg = ''; gitOpsTargets = @(); gitOpsVisibility = 'private'; defaultBranch = 'main'
     ide = 'code'; ideArgs = '-n'; git = 'git'; hotkey = 'Ctrl+Alt+W'; claudeVariants = @(); theme = 'system'; zoom = 100
+    showStatus = $false; statusNotify = $true
 }
 # Settings live outside the repo so they survive updates; files from older versions are moved over once.
 $ConfigDir = Join-Path $env:USERPROFILE '.config\workspace_app'
@@ -207,6 +208,62 @@ function Test-ClaudeHistory([string]$Dir) {
     # Claude Code stores sessions under ~\.claude\projects\<path with every non-alphanumeric -> '-'>
     $enc = $Dir -replace '[^A-Za-z0-9]', '-'
     return (Test-Path -LiteralPath (Join-Path $env:USERPROFILE ".claude\projects\$enc"))
+}
+
+# ---------------------------------------------------------------- Claude status (opt-in; config showStatus)
+# Sessions the app launches get Claude Code hooks from its own settings file (claude --settings <file>), so ~\.claude\settings.json
+# is never changed. Each hook runs Write-ClaudeStatus.ps1, which writes <settings folder>\status\<encoded project path>.json:
+# working (prompt sent), waiting (permission, question or plan approval), done (turn finished); the file goes away when the session ends.
+$StatusDir = Join-Path $ConfigDir 'status'
+$StatusHooksFile = Join-Path $ConfigDir 'status-hooks.json'
+$script:StatusOn = ($cfg.showStatus -eq $true)   # set here, before the -Project fast path launches anything
+
+# Writes (or refreshes) the hooks file the Claude tab loads with --settings. Rewritten on every launch so it always points at
+# this install's hook script. Forward slashes keep the command the same whether Claude Code runs hooks through cmd or Git Bash.
+function Initialize-StatusHooks {
+    $script = (Join-Path $PSScriptRoot 'Write-ClaudeStatus.ps1') -replace '\\', '/'
+    $dir = $StatusDir -replace '\\', '/'
+    $base = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$script`" -Dir `"$dir`" -State "
+    # Each event takes a list of hook groups; @(...) at each use keeps a one-item list a list (a returned array would be unrolled).
+    $h = { param($st) @{ hooks = @(@{ type = 'command'; command = $base + $st; timeout = 15 }) } }
+    $ask = 'AskUserQuestion|ExitPlanMode'
+    $o = @{ hooks = [ordered]@{
+        UserPromptSubmit = @(& $h 'working')
+        Notification     = @(& $h 'waiting')
+        PreToolUse       = @(@{ matcher = $ask; hooks = @(@{ type = 'command'; command = $base + 'waiting'; timeout = 15 }) })
+        PostToolUse      = @(@{ matcher = $ask; hooks = @(@{ type = 'command'; command = $base + 'working'; timeout = 15 }) })
+        Stop             = @(& $h 'done')
+        SessionEnd       = @(& $h 'ended')
+    } }
+    try {
+        New-Item -ItemType Directory -Force -Path $StatusDir | Out-Null
+        $json = ConvertTo-Json -InputObject $o -Depth 8
+        $old = ''; if (Test-Path -LiteralPath $StatusHooksFile) { $old = [IO.File]::ReadAllText($StatusHooksFile) }
+        if ($old -ne $json) { [IO.File]::WriteAllText($StatusHooksFile, $json, (New-Object System.Text.UTF8Encoding($false))) }
+        return $true
+    } catch { Write-AppLog "Could not write $StatusHooksFile : $_"; return $false }
+}
+
+# Reads every status file: a hashtable of lower-cased project path -> @{ State; Time (local); Detail; Path }.
+# A "waiting" whose transcript was written after it means Claude carried on (you approved or answered), so it reads as working.
+function Get-ClaudeStatusMap {
+    $map = @{}
+    if (-not (Test-Path -LiteralPath $StatusDir)) { return $map }
+    foreach ($f in Get-ChildItem -LiteralPath $StatusDir -Filter *.json -File -ErrorAction SilentlyContinue) {
+        try {
+            $j = [IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json
+            if (-not $j.project -or -not $j.state) { continue }
+            if ($j.time -is [DateTime]) { $t = $j.time.ToLocalTime() }
+            else { $t = [DateTime]::Parse([string]$j.time, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime() }
+            $st = [string]$j.state
+            if ($st -eq 'waiting' -and $j.transcript) {
+                $tp = [string]$j.transcript -replace '/', '\'
+                if (Test-Path -LiteralPath $tp) { if ((Get-Item -LiteralPath $tp).LastWriteTime -gt $t.AddSeconds(3)) { $st = 'working' } }
+            }
+            $map[([string]$j.project).TrimEnd('\', '/').ToLowerInvariant()] = @{ State = $st; Time = $t; Detail = [string]$j.detail; Path = [string]$j.project }
+        } catch { }
+    }
+    $map
 }
 
 # ---------------------------------------------------------------- project cost (opt-in; reads Claude Code's local session files)
@@ -502,6 +559,7 @@ public static class WoWin {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [DllImport("shell32.dll")] public static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string id);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
@@ -515,6 +573,8 @@ public static class WoWin {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  // Title bar text of a window ("" if none); the status notification skips a project whose terminal tab is in front.
+  public static string Title(IntPtr h) { StringBuilder t = new StringBuilder(512); GetWindowText(h, t, 512); return t.ToString(); }
   // Visible top-level WinForms windows (any process but exceptPid) whose title starts with the prefix: "title" strings, handles in the same order.
   public static string[] FindForms(string prefix, int exceptPid) {
     List<string> found = new List<string>();
@@ -865,7 +925,7 @@ function Get-DiagnosticsText {
         "$AppName v$AppVersion",
         "OS: $([Environment]::OSVersion.VersionString)   PowerShell: $($PSVersionTable.PSVersion)",
         "git: $(& $tool 'git' @('--version'))   gh: $(& $tool 'gh' @('--version'))   wt: $(if (Get-Command wt.exe -ErrorAction SilentlyContinue) { 'found' } else { 'not found' })",
-        "Project folders configured: $(@($Roots).Count)   showCost: $($cfg.showCost)",
+        "Project folders configured: $(@($Roots).Count)   showCost: $($cfg.showCost)   showStatus: $($cfg.showStatus)",
         '',
         'Recent log:'
     )
@@ -2419,6 +2479,11 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     # Optional Cost column (index 8, after Remote so every other column index is unchanged).
     $ctx.CostOn = [bool]($Actions -and $Actions.CostOn)
     if ($ctx.CostOn) { [void]$lv.Columns.Add('Cost', 80); $lv.Columns[8].TextAlign = 'Right' }
+    # Optional Status column (last, after Cost if that is on): what Claude in an open project is doing. StatusCol is -1 when off.
+    $ctx.StatusOn = [bool]($Actions -and $Actions.StatusOn); $ctx.StatusNotify = [bool]($Actions -and $Actions.StatusNotify)
+    $ctx.Status = @{}; $ctx.StatusCol = -1; $ctx.StatusSig = $null; $ctx.RunningAt = Get-Date
+    $ctx.StatusText = { param($st) switch ($st) { 'waiting' { 'needs you' } 'working' { 'working' } 'done' { 'done' } default { '' } } }
+    if ($ctx.StatusOn) { $ctx.StatusCol = $lv.Columns.Count; [void]$lv.Columns.Add('Status', 80); [void]$stateBox.Items.Add('Needs you (Claude)') }
 
     # ListView column headers have no built-in tooltips, so hit-test the mouse against the header strip.
     $colHelp = @(
@@ -2433,6 +2498,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     )
     $ctx.RemoteCol = 7
     if ($ctx.CostOn) { $colHelp += "Cost: estimated API-equivalent cost of this project's Claude Code sessions so far (from Claude Code's local session files).`nHover a value for the breakdown. '~' = some models are not in the price table yet." }
+    if ($ctx.StatusOn) { $colHelp += "Status: what Claude is doing in an open project: 'working', 'needs you' (waiting for a permission, an answer or a plan approval) or 'done' (finished its turn).`nReported by Claude Code hooks in sessions launched from here since Status was turned on. Hover a value for details." }
     $tip = New-ThemedToolTip
     $ctx.TipCol = -1
     $lv.Add_MouseMove({
@@ -2459,7 +2525,12 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         # Cell tooltips: Cost breakdown (column 8) and the main/master branch hint (column 5).
         $col = -1; if ($hit.Item -and $hit.SubItem) { $col = $hit.Item.SubItems.IndexOf($hit.SubItem) }
         $tipText = ''; $cp = ''
-        if ($hit.Item -and (($ctx.CostOn -and $col -eq 8) -or $col -eq 5)) {
+        if ($hit.Item -and $ctx.StatusOn -and $col -eq $ctx.StatusCol) {
+            $cp = [string]$hit.Item.Tag + '|' + $col
+            $s0 = $ctx.Status[([string]$hit.Item.Tag).TrimEnd('\').ToLowerInvariant()]
+            if ($s0 -and $hit.SubItem.Text) { $tipText = $hit.SubItem.Text + ' since ' + $s0.Time.ToString('HH:mm'); if ($s0.Detail) { $tipText += "`n" + $s0.Detail } }
+        }
+        elseif ($hit.Item -and (($ctx.CostOn -and $col -eq 8) -or $col -eq 5)) {
             $cp = [string]$hit.Item.Tag + '|' + $col
             $r0 = $Rows | Where-Object { $_.Path -eq [string]$hit.Item.Tag } | Select-Object -First 1
             if ($r0) { if ($col -eq 8) { $tipText = [string]$r0.CostTip } else { $tipText = [string]$r0.BranchHint } }
@@ -2631,7 +2702,12 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $f = $filterBox.Text.Trim()
         $sf = $stateBox.SelectedIndex
         $list = @($Rows)
-        if ($ctx.SortCol -ge 0) {
+        # Status of a row as shown: only for open projects, or ones that reported since the last open-tab check (just launched).
+        $stOf = { param($r) $k = ([string]$r.Path).TrimEnd('\').ToLowerInvariant(); $v = $ctx.Status[$k]; if ($v -and ($ctx.Running.Contains($r.Name) -or $v.Time -gt $ctx.RunningAt)) { [string]$v.State } else { '' } }
+        if ($ctx.StatusOn -and $ctx.SortCol -eq $ctx.StatusCol) {
+            $list = @($list | Sort-Object -Property { switch (& $stOf $_) { 'waiting' { 3 } 'done' { 2 } 'working' { 1 } default { 0 } } } -Descending:([bool]$ctx.SortDesc))
+        }
+        elseif ($ctx.SortCol -ge 0) {
             $key = switch ($ctx.SortCol) {
                 0 { { $_.Name } }
                 1 { { [bool]$ctx.Running.Contains($_.Name) } }
@@ -2648,7 +2724,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         foreach ($r in $list) {
             if ($f -and $r.Name.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and $r.Path.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and ([string]$r.Branch).IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
             $isOpen = $ctx.Running.Contains($r.Name)
-            $keep = switch ($sf) { 1 { $r.Dirty -eq $true } 2 { $r.Dirty -eq $false } 3 { $isOpen } 4 { -not $isOpen } 5 { -not $r.IsGit } default { $true } }
+            $stNow = ''; if ($ctx.StatusOn) { $stNow = & $stOf $r }
+            $keep = switch ($sf) { 1 { $r.Dirty -eq $true } 2 { $r.Dirty -eq $false } 3 { $isOpen } 4 { -not $isOpen } 5 { -not $r.IsGit } 6 { $stNow -eq 'waiting' } default { $true } }
             if (-not $keep) { continue }
             $it = New-Object System.Windows.Forms.ListViewItem($r.Name)
             $open = ''
@@ -2660,6 +2737,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
             if ($r.RemoteUrl) { $gh = ($r.RemoteUrl -replace '^https://', '') -replace '^github\.com/', '' }
             [void]$it.SubItems.Add($r.Path); [void]$it.SubItems.Add([string]$r.Branch); [void]$it.SubItems.Add($st); [void]$it.SubItems.Add($gh)
             if ($ctx.CostOn) { [void]$it.SubItems.Add([string]$r.CostText) }
+            if ($ctx.StatusOn) { [void]$it.SubItems.Add((& $ctx.StatusText $stNow)) }
             $it.Tag = $r.Path
             # Per-cell styling so the Remote cell can look like a link; the green "open" tint is applied to every cell.
             $it.UseItemStyleForSubItems = $false
@@ -2667,6 +2745,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
             if ($isOpen) { $bg = $cOpen }
             foreach ($sub in $it.SubItems) { $sub.BackColor = $bg; $sub.ForeColor = $cText }
             if ($r.BranchHint) { $it.SubItems[5].ForeColor = $cWarn }
+            if ($stNow -eq 'waiting') { $it.SubItems[$ctx.StatusCol].ForeColor = $cWarn; $it.SubItems[$ctx.StatusCol].Font = New-Object System.Drawing.Font($lv.Font, [System.Drawing.FontStyle]::Bold) }
             if ($gh) {
                 $it.SubItems[$ctx.RemoteCol].ForeColor = $cLink
                 $it.SubItems[$ctx.RemoteCol].Font =New-Object System.Drawing.Font($lv.Font, [System.Drawing.FontStyle]::Underline)
@@ -2685,7 +2764,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $status.Text = 'Looking for open terminal tabs...'; $form.Update()
         $ctx.Running.Clear()
         foreach ($n in @(& $GetRunning)) { if ($n) { [void]$ctx.Running.Add([string]$n) } }
-        $ctx.Clock.Restart()
+        $ctx.Clock.Restart(); $ctx.RunningAt = Get-Date
         & $fill
         $status.Text = '{0} open project(s) found.' -f $ctx.Running.Count
     }.GetNewClosure()
@@ -2712,10 +2791,57 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
                     if ($top) { foreach ($i in $lv.Items) { if ([string]$i.Tag -eq $top) { $lv.TopItem = $i; break } } }
                     $status.Text = 'Open projects updated: {0} open.' -f $ctx.Running.Count
                 }
-                $ctx.Clock.Restart()
+                $ctx.Clock.Restart(); $ctx.RunningAt = Get-Date
             } catch { } finally { $ctx.Busy = $false }
         }.GetNewClosure())
         $bgTimer.Start()
+    }
+
+    # Claude status (opt-in): read the hooks' small status files every 2 seconds and redraw only when something changed.
+    # A change to "needs you" or "done" in an open project raises a Windows notification (unless that project's terminal is in front);
+    # clicking it switches to the project's Claude tab.
+    $stTimer = New-Object System.Windows.Forms.Timer; $stTimer.Interval = 2000
+    $notify = $null
+    if ($ctx.StatusOn) {
+        $notify = New-Object System.Windows.Forms.NotifyIcon
+        if ($form.Icon) { $notify.Icon = $form.Icon } else { $notify.Icon = [System.Drawing.SystemIcons]::Application }
+        $notify.Text = $AppShortName; $notify.Visible = $true
+        $notify.Add_BalloonTipClicked({ if ($ctx.NotifyName) { [void](& $OnSwitch $ctx.NotifyName 'claude') } }.GetNewClosure())
+        $notify.Add_MouseClick({ if ($form.WindowState -eq 'Minimized') { $form.WindowState = 'Normal' }; $form.Activate() }.GetNewClosure())
+        $ctx.NotifyIcon = $notify
+        $stTimer.Add_Tick({
+            if ($ctx.StatusBusy -or $ctx.Rebuilding) { return }
+            $ctx.StatusBusy = $true
+            try {
+                $now = & $Actions.GetStatus
+                if (-not $now) { $now = @{} }
+                $sig = (@($now.Keys | Sort-Object | ForEach-Object { $_ + '=' + $now[$_].State + '@' + $now[$_].Time.Ticks }) -join '|')
+                if ($sig -ne $ctx.StatusSig) {
+                    $old = $ctx.Status; $first = ($null -eq $ctx.StatusSig)
+                    $ctx.Status = $now; $ctx.StatusSig = $sig
+                    $top = $null; if ($lv.TopItem) { $top = [string]$lv.TopItem.Tag }
+                    & $fill
+                    if ($top) { foreach ($i in $lv.Items) { if ([string]$i.Tag -eq $top) { $lv.TopItem = $i; break } } }
+                    if (-not $first -and $ctx.StatusNotify) {
+                        foreach ($k in $now.Keys) {
+                            $n1 = $now[$k]; $o1 = $old[$k]
+                            if ($n1.State -ne 'waiting' -and $n1.State -ne 'done') { continue }
+                            if ($o1 -and $o1.State -eq $n1.State) { continue }
+                            $row = $Rows | Where-Object { ([string]$_.Path).TrimEnd('\').ToLowerInvariant() -eq $k } | Select-Object -First 1
+                            if (-not $row) { continue }
+                            if (-not ($ctx.Running.Contains($row.Name) -or $n1.Time -gt $ctx.RunningAt)) { continue }
+                            $fg = ''; try { $fg = [string](& $Actions.ForegroundTitle) } catch { }
+                            if ($fg -ieq "cc:$($row.Name)" -or $fg -ieq "sh:$($row.Name)") { continue }   # you are already looking at it
+                            $ctx.NotifyName = $row.Name
+                            if ($n1.State -eq 'waiting') { $title = "$($row.Name) needs you"; $body = $n1.Detail; if (-not $body) { $body = 'Claude is waiting for you.' } }
+                            else { $title = "$($row.Name) is done"; $body = 'Claude finished its turn.' }
+                            $notify.ShowBalloonTip(8000, $title, ($body + ' Click to switch to it.'), [System.Windows.Forms.ToolTipIcon]::Info)
+                        }
+                    }
+                }
+            } catch { } finally { $ctx.StatusBusy = $false }
+        }.GetNewClosure())
+        $stTimer.Start()
     }
 
     $lv.Add_ItemSelectionChanged({
@@ -2754,7 +2880,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $lv.Add_ColumnClick({
         param($s, $e)
         $c = [int]$e.Column
-        if ($ctx.SortCol -eq $c) { $ctx.SortDesc = -not $ctx.SortDesc } else { $ctx.SortCol = $c; $ctx.SortDesc = ($c -in 1, 2, 3, 8) }
+        if ($ctx.SortCol -eq $c) { $ctx.SortDesc = -not $ctx.SortDesc } else { $ctx.SortCol = $c; $ctx.SortDesc = ($c -in 1, 2, 3) -or ($ctx.CostOn -and $c -eq 8) -or ($ctx.StatusOn -and $c -eq $ctx.StatusCol) }
         for ($i = 0; $i -lt $lv.Columns.Count; $i++) {
             $mark = ''; if ($i -eq $c) { $mark = $(if ($ctx.SortDesc) { ' ' + [char]0x25BC } else { ' ' + [char]0x25B2 }) }
             $lv.Columns[$i].Text = $colNames[$i] + $mark
@@ -3088,6 +3214,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miHidden = $menu.Items.Add('Hidden folders...')
     $miLog = $menu.Items.Add('Changelog (what changed in each version)')
     $miCost = $menu.Items.Add('Show project cost'); $miCost.CheckOnClick = $false
+    $miStatus = $menu.Items.Add('Show Claude status (working / needs you / done)'); $miStatus.CheckOnClick = $false
+    $miNotify = $menu.Items.Add('Notify when a project needs you'); $miNotify.CheckOnClick = $false
     $miTheme = New-Object System.Windows.Forms.ToolStripMenuItem 'Theme'; [void]$menu.Items.Add($miTheme)
     $miHealth = $menu.Items.Add('Claude Code data health...')
     $miDiag = $menu.Items.Add('Copy diagnostics (for an issue report)')
@@ -3131,6 +3259,24 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miCost.Checked = $ctx.CostOn
     $miCost.ToolTipText = "Add a Cost column: each project's estimated Claude Code cost, from Claude Code's local session files (read-only; the picker restarts)."
     $miCost.Add_Click({ if ($Actions -and $Actions.SetCost) { & $Actions.SetCost (-not $ctx.CostOn); & $Update.Restart; $form.Close() } }.GetNewClosure())
+    # Settings > Show Claude status: opt-in, asks first. It only affects Claude sessions launched from here from now on.
+    $miStatus.Checked = $ctx.StatusOn
+    $miStatus.ToolTipText = "Add a Status column: whether Claude in each open project is working, needs you (a permission, question or plan to approve) or is done. Sessions launched from here load Claude Code hooks from a file in this app's settings folder; your Claude Code settings are not changed (the picker restarts)."
+    $miStatus.Add_Click({
+        if (-not $Actions -or -not $Actions.SetStatus) { return }
+        if (-not $ctx.StatusOn) {
+            $q = "Show what Claude is doing in each open project?`n`nA Status column shows 'working', 'needs you' (Claude is waiting for a permission, an answer or a plan approval) or 'done', and a Windows notification tells you when a project needs you or is done.`n`nHow: Claude sessions launched from $AppName from now on load a few Claude Code hooks from a file in $AppName's own settings folder (claude --settings). The hooks write a tiny status file per project there. Your own Claude Code settings are not changed and nothing is sent anywhere.`n`nProjects that are already open start reporting the next time you launch them.`n`nTurn it off any time under Settings."
+            if ([System.Windows.Forms.MessageBox]::Show($form, $q, 'Show Claude status?', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        }
+        & $Actions.SetStatus (-not $ctx.StatusOn); & $Update.Restart; $form.Close()
+    }.GetNewClosure())
+    $miNotify.Checked = ($ctx.StatusOn -and $ctx.StatusNotify); $miNotify.Enabled = $ctx.StatusOn
+    $miNotify.ToolTipText = 'With Show Claude status on: a Windows notification when an open project changes to needs you or done (not for the one whose terminal is in front). Click it to switch to that project.'
+    $miNotify.Add_Click({
+        $ctx.StatusNotify = -not $ctx.StatusNotify; $miNotify.Checked = $ctx.StatusNotify
+        if ($Actions -and $Actions.SetStatusNotify) { & $Actions.SetStatusNotify $ctx.StatusNotify }
+        $status.Text = $(if ($ctx.StatusNotify) { 'Notifications on: you will hear when a project needs you or is done.' } else { 'Notifications off. The Status column still updates.' })
+    }.GetNewClosure())
     # Settings > Theme: Match Windows / Light / Dark. Applies at once (no restart) and is saved as "theme" in config.json.
     $miTheme.ToolTipText = 'Light or dark windows. Match Windows follows Settings > Personalization > Colors > app mode and switches when you change it there.'
     $ctx.ThemeItems = @{}
@@ -3270,7 +3416,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     [void]$form.ShowDialog()
     if ($ctx.Themed) { [WoTheme]::remove_Changed($onThemeChanged) }
     if ($hk) { try { $hk.Unregister() } catch { } }
-    $timer.Dispose(); $bgTimer.Dispose(); $updTimer.Dispose()
+    $timer.Dispose(); $bgTimer.Dispose(); $updTimer.Dispose(); $stTimer.Dispose()
+    if ($notify) { $notify.Visible = $false; $notify.Dispose() }   # else its tray icon lingers until the mouse passes over it
     $null
 }
 
@@ -3301,6 +3448,13 @@ function Invoke-Launch($Selected, [bool]$FreshRun, [bool]$Remember, [bool]$Force
             'resume'   { $parts += '--resume' }
             'fresh'    { }
             default    { if ((Test-ClaudeHistory $p.Path) -and -not $FreshRun) { $parts += '--continue' } }
+        }
+        # Status column (opt-in): the session loads the app's hooks file, and the hook learns which project it reports for from
+        # WORKSPACE_APP_PROJECT. Single quotes only: the whole command already sits inside the wt command line's double quotes.
+        if ($script:StatusOn -and $Mode -ne 'shell') {
+            if (-not $DryRun) { [void](Initialize-StatusHooks) }
+            $parts[0] = "`$env:WORKSPACE_APP_PROJECT = $(ConvertTo-PsLiteral $p.Path)\; claude"
+            $parts += "--settings $(ConvertTo-PsLiteral $StatusHooksFile)"
         }
         if ($cArgs.Trim()) { $parts += ($cArgs.Trim() -replace ';', '\;') }   # args must not contain double quotes
         $xa = ($ExtraArgs -replace '"', '').Trim()                              # variant args from config.json (claudeVariants)
@@ -4038,14 +4192,17 @@ $rows = [System.Collections.ArrayList]@($rows)   # a growing list: Refresh adds 
 
 if ($List) {
     $running = @(Get-RunningNames)
+    $stMap = @{}; if ($script:StatusOn) { $stMap = Get-ClaudeStatusMap }
     $out = @($rows | ForEach-Object {
         $n = $_.Name
+        $stk = ([string]$_.Path).TrimEnd('\').ToLowerInvariant()
         [pscustomobject]@{
             name = $_.Name; path = $_.Path
             lastActive = $(if ($_.LastActiveDt) { $_.LastActiveDt.ToString('o') } else { $null })
             isGit = $_.IsGit; branch = $_.Branch; dirty = $_.Dirty; remoteUrl = $_.RemoteUrl
             running = [bool]($running | Where-Object { $_ -ieq $n })
             hasClaudeHistory = $_.HasHistory; hasPreset = $_.HasPreset; costUsd = $_.CostUsd   # costUsd is null unless showCost is on
+            claudeStatus = $(if ($stMap.ContainsKey($stk)) { $stMap[$stk].State } else { $null })   # working | waiting | done; null unless showStatus is on
         } })
     ConvertTo-Json -InputObject $out -Depth 3
     return
@@ -4075,7 +4232,7 @@ if ($All) {
     $onArrange = { param($style, $ignoreSaved) Invoke-ArrangeOpen ([string]$style) ([bool]$ignoreSaved) }
     $onGitOp = { param($op, $row, $form, $preset) try { Invoke-PickerGitOp ([string]$op) $row $form ([string]$preset) } catch { Write-AppLog "git $op crashed: $_ $($_.ScriptStackTrace)"; throw } }
     $onCascade = { param($self) Invoke-CascadeFront ([int64]$self) }
-    $actions = @{ Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; CostOn = $script:CostOn; CostAsk = ($null -eq $cfg.showCost -and -not $DryRun); SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p }; [bool]$p.Count } }
+    $actions = @{ Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; CostAsk = ($null -eq $cfg.showCost -and -not $DryRun); SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p }; [bool]$p.Count } }
     $onIde = { param($paths) Invoke-OpenIde ([string[]]$paths) }
     # Refresh support: rescan the project folders (new/removed projects), then start Get-ProjectFacts for every project in a background
     # runspace and apply the finished result to the rows in place.
