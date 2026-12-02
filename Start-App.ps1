@@ -33,6 +33,7 @@
 .PARAMETER Window     Value for wt's -w (e.g. 0 = most recent existing window): put all tabs in that window. Default: a new window per project.
 .PARAMETER Cascade    Find every open workspace window, restore it if minimized, cascade them on the primary screen and bring them to the front; no UI. The picker's global hotkey (config `hotkey`) does the same.
 .PARAMETER CheckUpdate Check GitHub for a newer release, print the result as JSON and exit (no UI).
+.PARAMETER Restarted  Internal: set when the picker restarts itself (after an update or a settings change), so the new one waits for the old one to exit instead of raising it.
 .PARAMETER DryRun     Print the wt arguments instead of launching.
 #>
 [CmdletBinding()]
@@ -53,11 +54,12 @@ param(
     [string]$Focus,
     [switch]$Cascade,
     [switch]$CheckUpdate,
+    [switch]$Restarted,
     [switch]$DryRun
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.12.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '1.13.0'   # bump on every release; the update check compares it with the latest GitHub release tag
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
 try {
@@ -494,7 +496,7 @@ function Get-RunningNames {
 function Initialize-WinApi {
     if ('WoWin' -as [type]) { return }
     Add-Type @'
-using System; using System.Runtime.InteropServices;
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
 public static class WoWin {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -505,6 +507,26 @@ public static class WoWin {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  // Visible top-level WinForms windows (any process but exceptPid) whose title starts with the prefix: "title" strings, handles in the same order.
+  public static string[] FindForms(string prefix, int exceptPid) {
+    List<string> found = new List<string>();
+    EnumWindows(delegate (IntPtr h, IntPtr l) {
+      if (!IsWindowVisible(h)) return true;
+      uint pid; GetWindowThreadProcessId(h, out pid); if ((int)pid == exceptPid) return true;
+      StringBuilder cls = new StringBuilder(256); GetClassName(h, cls, 256);
+      if (!cls.ToString().StartsWith("WindowsForms10.Window")) return true;
+      StringBuilder t = new StringBuilder(512); GetWindowText(h, t, 512);
+      if (t.ToString().StartsWith(prefix, StringComparison.Ordinal)) found.Add(((long)h).ToString() + "|" + t.ToString());
+      return true;
+    }, IntPtr.Zero);
+    return found.ToArray();
+  }
 }
 '@
 }
@@ -2312,7 +2334,7 @@ function Open-Changelog {
 
 # Start a fresh picker (same way the desktop shortcut does) so the new code takes over.
 function Restart-App {
-    Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\conhost.exe') -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
+    Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\conhost.exe') -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -Restarted"
 }
 
 # ---------------------------------------------------------------- wt command building
@@ -3856,6 +3878,39 @@ function Show-RootDialog([scriptblock]$Scan, [string]$Message, [string[]]$Curren
     $dlg.Dispose()
     if ($logo) { $logo.Dispose() }
     $out
+}
+
+# ---------------------------------------------------------------- one picker at a time
+# Starting the picker (desktop or taskbar shortcut) while one is already open raises that one instead of opening a second, so a picker lost behind other
+# windows is found again. Only a plain launch counts: command-line switches (-Project, -Filter, -Root ...) and other settings folders (WORKSPACE_APP_CONFIG) are separate.
+if ($Picker -eq 'Forms' -and -not ($List -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $DryRun -or $Project.Count) -and
+    -not ($PSBoundParameters.ContainsKey('Root') -or $PSBoundParameters.ContainsKey('Top') -or $PSBoundParameters.ContainsKey('Filter') -or $PSBoundParameters.ContainsKey('Ignore') -or $PSBoundParameters.ContainsKey('Window'))) {
+    try {
+        $sha = [System.Security.Cryptography.SHA1]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($ConfigDir.TrimEnd('\').ToLowerInvariant())) | Select-Object -First 6 | ForEach-Object { $_.ToString('x2') })
+        $script:InstanceMutex = New-Object System.Threading.Mutex($false, "Local\WorkspaceWranglerPicker-$hash")
+        $got = $false
+        # After a restart (update, Projects folders...) the old picker is still closing: wait for it rather than raise it.
+        $waitMs = 0; if ($Restarted) { $waitMs = 20000 }
+        try { $got = $script:InstanceMutex.WaitOne($waitMs) } catch [System.Threading.AbandonedMutexException] { $got = $true }   # the previous one crashed: we own it now
+        if (-not $got) {
+            Initialize-WinApi
+            $hit = $null
+            for ($i = 0; $i -lt 12 -and -not $hit; $i++) {   # a picker that is still starting has no window yet: give it a few seconds
+                $wins = @([WoWin]::FindForms($AppName, $PID) | ForEach-Object { $p = $_ -split '\|', 2; [pscustomobject]@{ Handle = [int64]$p[0]; Title = $p[1] } })
+                $hit = @($wins | Where-Object { $_.Title -match ' v\d' }) + @($wins) | Select-Object -First 1   # the picker itself before any dialog of it
+                if (-not $hit) { Start-Sleep -Milliseconds 400 }
+            }
+            if ($hit) {
+                $h = [IntPtr]$hit.Handle
+                if ([WoWin]::IsIconic($h)) { [void][WoWin]::ShowWindow($h, 9) }
+                [WoWin]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [WoWin]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)   # a tap of Alt lets SetForegroundWindow succeed
+                [void][WoWin]::SetForegroundWindow($h)
+                exit 0
+            }
+            Write-AppLog "Another picker holds the lock but shows no window; starting anyway."
+        }
+    } catch { Write-AppLog "Single-instance check failed, starting anyway: $_" }
 }
 
 # ---------------------------------------------------------------- discover
