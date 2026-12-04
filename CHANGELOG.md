@@ -4,6 +4,11 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## Unreleased
+
+### Added
+- **How a closed project's last Claude session ended.** With **Settings > Show Claude status** on, the Status column of a project that is no longer open now says **exited** (Claude was exited normally), **closed** (its window was closed between turns) or **ended mid-turn** (in orange: Claude was still working or waiting when the session stopped, for example a window closed or a process killed mid-turn, so its last edits may be half done). Hover it for when it ended and why, and pick **Ended mid-turn (Claude)** in the state dropdown to list just those. The status hooks now also run at session start, and the status file is kept after the session ends instead of being deleted. Projects report this from their next launch. (#23)
+
 ## 1.15.0 - 2026-12-02
 
 ### Added

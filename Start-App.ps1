@@ -213,7 +213,8 @@ function Test-ClaudeHistory([string]$Dir) {
 # ---------------------------------------------------------------- Claude status (opt-in; config showStatus)
 # Sessions the app launches get Claude Code hooks from its own settings file (claude --settings <file>), so ~\.claude\settings.json
 # is never changed. Each hook runs Write-ClaudeStatus.ps1, which writes <settings folder>\status\<encoded project path>.json:
-# working (prompt sent), waiting (permission, question or plan approval), done (turn finished); the file goes away when the session ends.
+# started, working (prompt sent), waiting (permission, question or plan approval), done (turn finished), ended (with clean = whether a
+# turn was cut short). The file is kept after the session, so the picker can say how a closed project's last session ended.
 $StatusDir = Join-Path $ConfigDir 'status'
 $StatusHooksFile = Join-Path $ConfigDir 'status-hooks.json'
 $script:StatusOn = ($cfg.showStatus -eq $true)   # set here, before the -Project fast path launches anything
@@ -228,6 +229,7 @@ function Initialize-StatusHooks {
     $h = { param($st) @{ hooks = @(@{ type = 'command'; command = $base + $st; timeout = 15 }) } }
     $ask = 'AskUserQuestion|ExitPlanMode'
     $o = @{ hooks = [ordered]@{
+        SessionStart     = @(& $h 'started')
         UserPromptSubmit = @(& $h 'working')
         Notification     = @(& $h 'waiting')
         PreToolUse       = @(@{ matcher = $ask; hooks = @(@{ type = 'command'; command = $base + 'waiting'; timeout = 15 }) })
@@ -244,7 +246,7 @@ function Initialize-StatusHooks {
     } catch { Write-AppLog "Could not write $StatusHooksFile : $_"; return $false }
 }
 
-# Reads every status file: a hashtable of lower-cased project path -> @{ State; Time (local); Detail; Path }.
+# Reads every status file: a hashtable of lower-cased project path -> @{ State; Time (local); Detail; Path; Clean; Reason }.
 # A "waiting" whose transcript was written after it means Claude carried on (you approved or answered), so it reads as working.
 function Get-ClaudeStatusMap {
     $map = @{}
@@ -260,7 +262,7 @@ function Get-ClaudeStatusMap {
                 $tp = [string]$j.transcript -replace '/', '\'
                 if (Test-Path -LiteralPath $tp) { if ((Get-Item -LiteralPath $tp).LastWriteTime -gt $t.AddSeconds(3)) { $st = 'working' } }
             }
-            $map[([string]$j.project).TrimEnd('\', '/').ToLowerInvariant()] = @{ State = $st; Time = $t; Detail = [string]$j.detail; Path = [string]$j.project }
+            $map[([string]$j.project).TrimEnd('\', '/').ToLowerInvariant()] = @{ State = $st; Time = $t; Detail = [string]$j.detail; Path = [string]$j.project; Clean = ($j.clean -ne $false); Reason = [string]$j.reason }
         } catch { }
     }
     $map
@@ -2482,8 +2484,21 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     # Optional Status column (last, after Cost if that is on): what Claude in an open project is doing. StatusCol is -1 when off.
     $ctx.StatusOn = [bool]($Actions -and $Actions.StatusOn); $ctx.StatusNotify = [bool]($Actions -and $Actions.StatusNotify)
     $ctx.Status = @{}; $ctx.StatusCol = -1; $ctx.StatusSig = $null; $ctx.RunningAt = Get-Date
-    $ctx.StatusText = { param($st) switch ($st) { 'waiting' { 'needs you' } 'working' { 'working' } 'done' { 'done' } default { '' } } }
-    if ($ctx.StatusOn) { $ctx.StatusCol = $lv.Columns.Count; [void]$lv.Columns.Add('Status', 80); [void]$stateBox.Items.Add('Needs you (Claude)') }
+    # Shown values: the live states, plus how the last session of a project that is no longer open ended (see $stOf in $fill):
+    # exited (Claude was exited normally), closed (window closed between turns), cutoff (a turn was cut short).
+    $ctx.StatusText = { param($st) switch ($st) { 'waiting' { 'needs you' } 'working' { 'working' } 'done' { 'done' } 'exited' { 'exited' } 'closed' { 'closed' } 'cutoff' { 'ended mid-turn' } default { '' } } }
+    # A project's status as shown. While it is open (or just launched: it reported since the last open-tab check), its live state.
+    # Once it is no longer open, how its last session ended: SessionEnd ran ('ended') -> exited, or cutoff if a turn was cut short;
+    # no SessionEnd (window closed, process killed) -> cutoff if Claude was working or waiting, closed if it was between turns.
+    $ctx.StOf = {
+        param([string]$path, [string]$name)
+        $v = $ctx.Status[$path.TrimEnd('\').ToLowerInvariant()]; if (-not $v) { return '' }
+        $st = [string]$v.State
+        if ($st -eq 'ended') { if ($v.Clean) { return 'exited' } else { return 'cutoff' } }
+        if ($ctx.Running.Contains($name) -or $v.Time -gt $ctx.RunningAt) { if ($st -eq 'started') { return '' } else { return $st } }
+        switch ($st) { 'working' { 'cutoff' } 'waiting' { 'cutoff' } 'done' { 'closed' } 'started' { 'closed' } default { '' } }
+    }.GetNewClosure()
+    if ($ctx.StatusOn) { $ctx.StatusCol = $lv.Columns.Count; [void]$lv.Columns.Add('Status', 100); [void]$stateBox.Items.AddRange(@('Needs you (Claude)', 'Ended mid-turn (Claude)')) }
 
     # ListView column headers have no built-in tooltips, so hit-test the mouse against the header strip.
     $colHelp = @(
@@ -2498,7 +2513,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     )
     $ctx.RemoteCol = 7
     if ($ctx.CostOn) { $colHelp += "Cost: estimated API-equivalent cost of this project's Claude Code sessions so far (from Claude Code's local session files).`nHover a value for the breakdown. '~' = some models are not in the price table yet." }
-    if ($ctx.StatusOn) { $colHelp += "Status: what Claude is doing in an open project: 'working', 'needs you' (waiting for a permission, an answer or a plan approval) or 'done' (finished its turn).`nReported by Claude Code hooks in sessions launched from here since Status was turned on. Hover a value for details." }
+    if ($ctx.StatusOn) { $colHelp += "Status: what Claude is doing in an open project: 'working', 'needs you' (waiting for a permission, an answer or a plan approval) or 'done' (finished its turn).`nFor a project that is no longer open, how its last session ended: 'exited' (Claude was exited normally), 'closed' (its window was closed between turns) or 'ended mid-turn' (Claude was still working or waiting, so check its last turn).`nReported by Claude Code hooks in sessions launched from here since Status was turned on. Hover a value for details." }
     $tip = New-ThemedToolTip
     $ctx.TipCol = -1
     $lv.Add_MouseMove({
@@ -2528,7 +2543,17 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         if ($hit.Item -and $ctx.StatusOn -and $col -eq $ctx.StatusCol) {
             $cp = [string]$hit.Item.Tag + '|' + $col
             $s0 = $ctx.Status[([string]$hit.Item.Tag).TrimEnd('\').ToLowerInvariant()]
-            if ($s0 -and $hit.SubItem.Text) { $tipText = $hit.SubItem.Text + ' since ' + $s0.Time.ToString('HH:mm'); if ($s0.Detail) { $tipText += "`n" + $s0.Detail } }
+            if ($s0 -and $hit.SubItem.Text) {
+                $shownSt = & $ctx.StOf ([string]$hit.Item.Tag) ([string]$hit.Item.Text)
+                if ($shownSt -in 'exited', 'closed', 'cutoff') {
+                    $tipText = 'Last session: ' + $hit.SubItem.Text + ', ' + $s0.Time.ToString('ddd MMM d HH:mm')
+                    if ($shownSt -eq 'cutoff' -and $s0.State -eq 'ended') { $tipText += "`n" + $s0.Detail }
+                    elseif ($shownSt -eq 'cutoff') { $tipText += "`nClaude was $(if ($s0.State -eq 'waiting') { 'waiting for you' } else { 'working' }) when its window closed, so the session never exited." }
+                    elseif ($shownSt -eq 'closed') { $tipText += "`nThe window was closed after Claude finished its turn; nothing was in progress." }
+                    if ($s0.Reason) { $tipText += "`nClaude Code's reason: " + $s0.Reason }
+                    if ($shownSt -eq 'cutoff') { $tipText += "`nCheck its last turn (edits may be half done) before you continue it." }
+                } else { $tipText = $hit.SubItem.Text + ' since ' + $s0.Time.ToString('HH:mm'); if ($s0.Detail) { $tipText += "`n" + $s0.Detail } }
+            }
         }
         elseif ($hit.Item -and (($ctx.CostOn -and $col -eq 8) -or $col -eq 5)) {
             $cp = [string]$hit.Item.Tag + '|' + $col
@@ -2702,10 +2727,9 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $f = $filterBox.Text.Trim()
         $sf = $stateBox.SelectedIndex
         $list = @($Rows)
-        # Status of a row as shown: only for open projects, or ones that reported since the last open-tab check (just launched).
-        $stOf = { param($r) $k = ([string]$r.Path).TrimEnd('\').ToLowerInvariant(); $v = $ctx.Status[$k]; if ($v -and ($ctx.Running.Contains($r.Name) -or $v.Time -gt $ctx.RunningAt)) { [string]$v.State } else { '' } }
+        $stOf = { param($r) & $ctx.StOf ([string]$r.Path) ([string]$r.Name) }
         if ($ctx.StatusOn -and $ctx.SortCol -eq $ctx.StatusCol) {
-            $list = @($list | Sort-Object -Property { switch (& $stOf $_) { 'waiting' { 3 } 'done' { 2 } 'working' { 1 } default { 0 } } } -Descending:([bool]$ctx.SortDesc))
+            $list = @($list | Sort-Object -Property { switch (& $stOf $_) { 'waiting' { 6 } 'cutoff' { 5 } 'done' { 4 } 'working' { 3 } 'closed' { 2 } 'exited' { 1 } default { 0 } } } -Descending:([bool]$ctx.SortDesc))
         }
         elseif ($ctx.SortCol -ge 0) {
             $key = switch ($ctx.SortCol) {
@@ -2725,7 +2749,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
             if ($f -and $r.Name.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and $r.Path.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and ([string]$r.Branch).IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
             $isOpen = $ctx.Running.Contains($r.Name)
             $stNow = ''; if ($ctx.StatusOn) { $stNow = & $stOf $r }
-            $keep = switch ($sf) { 1 { $r.Dirty -eq $true } 2 { $r.Dirty -eq $false } 3 { $isOpen } 4 { -not $isOpen } 5 { -not $r.IsGit } 6 { $stNow -eq 'waiting' } default { $true } }
+            $keep = switch ($sf) { 1 { $r.Dirty -eq $true } 2 { $r.Dirty -eq $false } 3 { $isOpen } 4 { -not $isOpen } 5 { -not $r.IsGit } 6 { $stNow -eq 'waiting' } 7 { $stNow -eq 'cutoff' } default { $true } }
             if (-not $keep) { continue }
             $it = New-Object System.Windows.Forms.ListViewItem($r.Name)
             $open = ''
@@ -2746,6 +2770,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
             foreach ($sub in $it.SubItems) { $sub.BackColor = $bg; $sub.ForeColor = $cText }
             if ($r.BranchHint) { $it.SubItems[5].ForeColor = $cWarn }
             if ($stNow -eq 'waiting') { $it.SubItems[$ctx.StatusCol].ForeColor = $cWarn; $it.SubItems[$ctx.StatusCol].Font = New-Object System.Drawing.Font($lv.Font, [System.Drawing.FontStyle]::Bold) }
+            elseif ($stNow -eq 'cutoff') { $it.SubItems[$ctx.StatusCol].ForeColor = $cWarn }
             if ($gh) {
                 $it.SubItems[$ctx.RemoteCol].ForeColor = $cLink
                 $it.SubItems[$ctx.RemoteCol].Font =New-Object System.Drawing.Font($lv.Font, [System.Drawing.FontStyle]::Underline)
@@ -3265,7 +3290,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miStatus.Add_Click({
         if (-not $Actions -or -not $Actions.SetStatus) { return }
         if (-not $ctx.StatusOn) {
-            $q = "Show what Claude is doing in each open project?`n`nA Status column shows 'working', 'needs you' (Claude is waiting for a permission, an answer or a plan approval) or 'done', and a Windows notification tells you when a project needs you or is done.`n`nHow: Claude sessions launched from $AppName from now on load a few Claude Code hooks from a file in $AppName's own settings folder (claude --settings). The hooks write a tiny status file per project there. Your own Claude Code settings are not changed and nothing is sent anywhere.`n`nProjects that are already open start reporting the next time you launch them.`n`nTurn it off any time under Settings."
+            $q = "Show what Claude is doing in each open project?`n`nA Status column shows 'working', 'needs you' (Claude is waiting for a permission, an answer or a plan approval) or 'done', and a Windows notification tells you when a project needs you or is done. For a project you have closed, it shows how its last session ended: 'exited', 'closed' or 'ended mid-turn'.`n`nHow: Claude sessions launched from $AppName from now on load a few Claude Code hooks from a file in $AppName's own settings folder (claude --settings). The hooks write a tiny status file per project there. Your own Claude Code settings are not changed and nothing is sent anywhere.`n`nProjects that are already open start reporting the next time you launch them.`n`nTurn it off any time under Settings."
             if ([System.Windows.Forms.MessageBox]::Show($form, $q, 'Show Claude status?', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { return }
         }
         & $Actions.SetStatus (-not $ctx.StatusOn); & $Update.Restart; $form.Close()
@@ -4202,7 +4227,7 @@ if ($List) {
             isGit = $_.IsGit; branch = $_.Branch; dirty = $_.Dirty; remoteUrl = $_.RemoteUrl
             running = [bool]($running | Where-Object { $_ -ieq $n })
             hasClaudeHistory = $_.HasHistory; hasPreset = $_.HasPreset; costUsd = $_.CostUsd   # costUsd is null unless showCost is on
-            claudeStatus = $(if ($stMap.ContainsKey($stk)) { $stMap[$stk].State } else { $null })   # working | waiting | done; null unless showStatus is on
+            claudeStatus = $(if ($stMap.ContainsKey($stk)) { $stMap[$stk].State } else { $null })   # started | working | waiting | done | ended (raw hook state); null unless showStatus is on
         } })
     ConvertTo-Json -InputObject $out -Depth 3
     return
