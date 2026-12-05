@@ -4,6 +4,11 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.19.1 - 2026-12-05
+
+### Fixed
+- **Remote audit window: mixed text sizes and greyed rows.** At zoom levels other than 100% some rows were drawn in a smaller font, and rows that had finished checking stayed grey. Rows now follow the zoom and use the normal text colour (orange, red and grey are kept for needs attention, cannot read and quiet).
+
 ## 1.19.0 - 2026-12-05
 
 ### Added
