@@ -118,6 +118,16 @@ Before anything is deleted you see: the exact command (`cmd.exe /d /c rmdir /s /
 
 What the checks do not cover: files marked assume-unchanged or skip-worktree, and local-only edits to `.git/config` or hooks. Repositories whose remote is a local path rather than a web address are not listed as candidates automatically, but can still be checked and deleted from the right-click menu.
 
+## Disk usage audit and archive (quota)
+
+A home folder with a size or file-count quota? **Settings > Disk usage audit...** lists every project, biggest first, with its size, file count and last use, and says what to do about each:
+
+- **Safe / Review**: the local copy can be deleted (it is on its remote, or it has none and you accept that).
+- **Archive first**: something git cannot restore stops a plain delete (uncommitted work, a stash, unpushed commits, no remote, untracked files, a plain non-git folder). **Archive selected...** zips the folder (a zip is one file, which is what a file-count quota needs) next to it (in the folder that holds the project; set `archiveFolder` or choose another folder in the Archive window to collect them elsewhere), reads every file back out of the zip, re-counts the source, and only then calls the zip good. The row becomes Safe and **Delete selected...** removes the original with the usual confirmation; the restore command (`Expand-Archive ...`) is shown there, in the log and inside the zip.
+- **Blocked**: an open terminal tab, something that refers to the folder by path (Claude Code plugins, settings), a folder outside your projects folders, and similar. An archive does not change that.
+
+The detail pane lists the folders a build can recreate inside each project (`node_modules`, `.venv`, `target`, ...) with their size and file count, since those are the cheapest thing to remove. Set `quotaGB` / `quotaFiles` in `config.json` to see how much of your quota the projects use (your whole home folder counts, not just projects). The default location (beside the project) is inside your home folder when the project is, so those zips still count against the quota as one file each; choose an archive folder on another drive or a share to free the space. Archiving only reads the project; links (junctions, symlinks) inside are not stored. Only the project folders are audited; this does not measure the rest of your home folder.
+
 ## Updates
 
 On startup the picker checks GitHub **releases** (at most daily, without slowing startup; nothing happens until a release is published). When a newer one exists you can click **What's new**, **Update now** (in place, with backup and rollback; settings are kept) or **Skip this version**. After an update it offers to open the [changelog](CHANGELOG.md), which is also under **Settings > Changelog**. Turn the check off with `checkForUpdates: false`.

@@ -61,7 +61,7 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.16.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '1.17.0'   # bump on every release; the update check compares it with the latest GitHub release tag
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
 try {
@@ -78,7 +78,7 @@ $cfg = @{
     gitOpsOrg = ''; gitOpsTargets = @(); gitOpsVisibility = 'private'; defaultBranch = 'main'
     ide = 'code'; ideArgs = '-n'; git = 'git'; hotkey = 'Ctrl+Alt+W'; claudeVariants = @(); theme = 'system'; zoom = 100
     showStatus = $true; statusNotify = $true
-    cleanupDays = 90; cleanupParallel = 3   # Free up space: idle days before a project is offered for local deletion; folders deleted at once
+    cleanupDays = 90; cleanupParallel = 3; quotaGB = 0; quotaFiles = 0; archiveFolder = ''   # Free up space: idle days before a project is offered for local deletion; folders deleted at once
 }
 # Settings live outside the repo so they survive updates; files from older versions are moved over once.
 $ConfigDir = Join-Path $env:USERPROFILE '.config\workspace_app'
@@ -1331,14 +1331,16 @@ function Show-CleanupConfirmDialog($OwnerForm, $Targets, [hashtable]$Fn, [int]$P
     $what = $(if ($n -eq 1) { "this folder" } else { "these $n folders" })
     $onlyCopies = @($Targets | Where-Object { $_.OnlyCopy })
     $headText = "Permanently delete $what from this computer ($(Format-Bytes $total) in total)?  The commits are on the remote (checked just now), so a clone gets them back. Anything git does not track (see Warnings) is gone for good. Nothing is sent to the Recycle Bin."
-    if ($onlyCopies.Count) { $headText = "Permanently delete $what from this computer ($(Format-Bytes $total) in total)?  " + $(if ($onlyCopies.Count -eq $n) { "There is NO remote copy: this is the only copy there is and it cannot be brought back." } else { "$($onlyCopies.Count) of them have NO remote copy (" + (($onlyCopies | ForEach-Object { $_.Name }) -join ', ') + "): those cannot be brought back." }) + " Nothing is sent to the Recycle Bin." }
+    $archivedAll = (@($Targets | Where-Object { $_.Archive }).Count -eq $n)
+    if ($archivedAll) { $headText = "Permanently delete $what from this computer ($(Format-Bytes $total) in total)?  " + $(if ($n -eq 1) { "It has been zipped and the zip was read back and verified (path and restore command below)." } else { "Each has been zipped and the zip was read back and verified (paths and restore commands below)." }) + " Links (junctions, symlinks) inside are not in the zip. Nothing is sent to the Recycle Bin." }
+    elseif ($onlyCopies.Count) { $headText = "Permanently delete $what from this computer ($(Format-Bytes $total) in total)?  " + $(if ($onlyCopies.Count -eq $n) { "There is NO remote copy: this is the only copy there is and it cannot be brought back." } else { "$($onlyCopies.Count) of them have NO remote copy (" + (($onlyCopies | ForEach-Object { $_.Name }) -join ', ') + "): those cannot be brought back." }) + " Nothing is sent to the Recycle Bin." }
     $head = & $mk $headText 12 10 876 52
     $lv = New-Object System.Windows.Forms.ListView; $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.HideSelection = $false; $lv.MultiSelect = $false; $lv.GridLines = $true
     $lv.Location = New-Object System.Drawing.Point(12, 68); $lv.Size = New-Object System.Drawing.Size(876, 110)
     foreach ($c in @(@('Folder (full path)', 380), @('Size', 70), @('Last used', 100), @('Remote', 300))) { [void]$lv.Columns.Add($c[0], $c[1]) }
     foreach ($t in $Targets) {
         $it = New-Object System.Windows.Forms.ListViewItem([string]$t.Path)
-        [void]$it.SubItems.Add($(if ($null -ne $t.SizeBytes) { Format-Bytes $t.SizeBytes } else { '?' })); [void]$it.SubItems.Add($(if ($t.LastUsed) { ([datetime]$t.LastUsed).ToString('yyyy-MM-dd') } else { '' })); [void]$it.SubItems.Add($(if ($t.OnlyCopy) { '(none: only copy)' } else { [string]$t.Remote }))
+        [void]$it.SubItems.Add($(if ($null -ne $t.SizeBytes) { Format-Bytes $t.SizeBytes } else { '?' })); [void]$it.SubItems.Add($(if ($t.LastUsed) { ([datetime]$t.LastUsed).ToString('yyyy-MM-dd') } else { '' })); [void]$it.SubItems.Add($(if ($t.Archive) { 'zip: ' + [string]$t.Archive } elseif ($t.OnlyCopy) { '(none: only copy)' } else { [string]$t.Remote }))
         $it.Tag = $t; [void]$lv.Items.Add($it)
     }
     if ($lv.Items.Count) { $lv.Items[0].Selected = $true }
@@ -1348,14 +1350,14 @@ function Show-CleanupConfirmDialog($OwnerForm, $Targets, [hashtable]$Fn, [int]$P
     $lWarn = & $mk "Warnings (files that are not in any commit and would be lost):" 12 $y2 876 20
     $warnText = $(if ($warns.Count) { $warns -join "`n" } else { '(none)' })
     $tWarn = & $mt $warnText 12 ($y2 + 22) 876 56
-    $chkAck = New-Object System.Windows.Forms.CheckBox; $chkAck.AutoSize = $false; $chkAck.Text = $(if ($onlyCopies.Count) { 'I have read the warnings. I understand deleting is permanent and a folder with no remote cannot be restored.' } else { 'I have read the warnings and accept losing those files.' }); $chkAck.Location = New-Object System.Drawing.Point(12, ($y2 + 82)); $chkAck.Size = New-Object System.Drawing.Size(876, 22)
+    $chkAck = New-Object System.Windows.Forms.CheckBox; $chkAck.AutoSize = $false; $chkAck.Text = $(if ($archivedAll) { 'I have read the warnings. The zip is my copy of what git does not track.' } elseif ($onlyCopies.Count) { 'I have read the warnings. I understand deleting is permanent and a folder with no remote cannot be restored.' } else { 'I have read the warnings and accept losing those files.' }); $chkAck.Location = New-Object System.Drawing.Point(12, ($y2 + 82)); $chkAck.Size = New-Object System.Drawing.Size(876, 22)
     $chkAck.Visible = ($warns.Count -gt 0)
     $y3 = $y2 + 110
     $lBack = & $mk "To get a folder back later (these are not run):" 12 $y3 876 20
     $tBack = & $mt (($Targets | ForEach-Object { if ($_.CloneCommand) { $_.CloneCommand } else { "(none: $($_.Name) has no remote, so it cannot be restored)" } }) -join "`n") 12 ($y3 + 22) 876 (22 + 17 * [Math]::Min(3, $n))
     $y4 = $y3 + 22 + 22 + 17 * [Math]::Min(3, $n) + 8
     $lInfo = & $mk ("Just before each folder is deleted its checks run again against the remote; a folder that changed in the meantime is skipped. Up to $Parallel folders are deleted at once in the background, so the picker stays usable. Claude Code's saved conversations for these folders are not deleted.") 12 $y4 876 52
-    $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.Size = New-Object System.Drawing.Size(100, 30); $cancel.Location = New-Object System.Drawing.Point(560, ($y4 + 114)); $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.Size = New-Object System.Drawing.Size(100, 30); $cancel.Location = New-Object System.Drawing.Point(560, ($y4 + 60)); $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $go = New-Object System.Windows.Forms.Button; $go.Text = $(if ($DryRun) { 'Dry run' } elseif ($n -eq 1) { 'Delete folder' } else { "Delete $n folders" }); $go.Size = New-Object System.Drawing.Size(210, 30); $go.Location = New-Object System.Drawing.Point(678, ($y4 + 60)); $go.Enabled = ($warns.Count -eq 0)
     $zf = 1.0; if ('WoTheme' -as [type]) { $zf = [Math]::Max(0.7, [WoTheme]::Zoom / 100.0) }
     $maxH = [int]([System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height * 0.9 / $zf)
@@ -1379,11 +1381,12 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
     $ctx = @{
         Results = @{}; Rows = @(); Task = $null; Deleted = New-Object System.Collections.ArrayList; Freed = [long]0
         Del = @{}; Queue = New-Object System.Collections.ArrayList; Active = 0; Hidden = 0; Fixing = $false; StatusFull = ''
+        Archives = @{}; Arc = @{}; ArcQueue = New-Object System.Collections.ArrayList; Recheck = New-Object System.Collections.ArrayList; ArcActive = 0; ArcDir = ''
         Themed = [bool]('WoTheme' -as [type]); Mode = [string]$Opts.Mode; Parallel = [Math]::Max(1, [int]$Opts.Parallel); DryRun = [bool]$Opts.DryRun
     }
     $ctx.AllRows = @($Rows | Sort-Object @{ Expression = { if ($_.LastActiveDt) { $_.LastActiveDt } else { [datetime]::MaxValue } } })
     $dlg = New-ThemedForm
-    $dlg.Text = $(if ($ctx.Mode -eq 'discover') { 'Free up space: projects you can delete locally' } else { 'Delete local copies' })
+    $dlg.Text = $(if ($ctx.Mode -eq 'discover') { 'Free up space: projects you can delete locally' } elseif ($ctx.Mode -eq 'audit') { 'Disk usage audit: project size, file count and what to do about it' } else { 'Delete local copies' })
     $dlg.ClientSize = New-Object System.Drawing.Size(1000, 640); $dlg.MinimumSize = New-Object System.Drawing.Size(760, 520); $dlg.StartPosition = 'CenterParent'; $dlg.ShowInTaskbar = $false; $dlg.MinimizeBox = $false
 
     $lDays = New-Object System.Windows.Forms.Label; $lDays.Text = 'Not used for at least'; $lDays.AutoSize = $true; $lDays.Location = New-Object System.Drawing.Point(12, 16)
@@ -1393,12 +1396,13 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
     $btnAgain = New-Object System.Windows.Forms.Button; $btnAgain.Text = 'Check again'; $btnAgain.Size = New-Object System.Drawing.Size(110, 28); $btnAgain.Location = New-Object System.Drawing.Point(878, 10); $btnAgain.Anchor = 'Top,Right'
     if ($ctx.Mode -ne 'discover') { $lDays.Visible = $false; $num.Visible = $false; $lDays2.Visible = $false }
     $intro = New-Object System.Windows.Forms.Label; $intro.AutoSize = $false; $intro.UseMnemonic = $false; $intro.Location = New-Object System.Drawing.Point(12, 44); $intro.Size = New-Object System.Drawing.Size(976, 36); $intro.Anchor = 'Top,Left,Right'
-    $intro.Text = $(if ($ctx.Mode -eq 'discover') { 'Projects that are clean, on a remote and idle for a while, oldest first. Each one is checked against its remote in the background; only rows marked Safe or Review can be deleted. Select rows, then use Delete selected.' } else { 'Each selected project is checked against its remote. Rows marked Safe or Review can be deleted; Blocked rows say why they cannot.' })
+    $introBase = $(if ($ctx.Mode -eq 'audit') { 'Every project, biggest first. Verdict: Safe/Review = delete the local copy (it is on its remote); Archive first = zip it, then delete the original (a zip is one file, which is what a file-count quota needs); Blocked = something prevents removal.' } elseif ($ctx.Mode -eq 'discover') { 'Projects that are clean, on a remote and idle for a while, oldest first. Each one is checked against its remote in the background; only rows marked Safe or Review can be deleted. Select rows, then use Delete selected.' } else { 'Each selected project is checked against its remote. Rows marked Safe or Review can be deleted; Blocked rows say why they cannot.' })
+    $intro.Text = $introBase
 
     $lv = New-Object System.Windows.Forms.ListView; $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.GridLines = $true; $lv.HideSelection = $false; $lv.MultiSelect = $true
     $lv.Location = New-Object System.Drawing.Point(12, 84); $lv.Size = New-Object System.Drawing.Size(976, 270); $lv.Anchor = 'Top,Bottom,Left,Right'
-    foreach ($c in @(@('Project', 190), @('Last used', 90), @('Size', 80), @('Verdict', 90), @('Why', 500))) { [void]$lv.Columns.Add($c[0], $c[1]) }
-    $lv.Columns[2].TextAlign = 'Right'
+    foreach ($c in @(@('Project', 190), @('Last used', 90), @('Size', 80), @('Verdict', 95), @('Why', 410), @('Files', 80))) { [void]$lv.Columns.Add($c[0], $c[1]) }
+    $lv.Columns[2].TextAlign = 'Right'; $lv.Columns[5].TextAlign = 'Right'
     $detail = New-Object System.Windows.Forms.TextBox; $detail.Multiline = $true; $detail.ReadOnly = $true; $detail.ScrollBars = 'Both'; $detail.WordWrap = $false
     $detail.Location = New-Object System.Drawing.Point(12, 362); $detail.Size = New-Object System.Drawing.Size(976, 160); $detail.Anchor = 'Bottom,Left,Right'
     $sum = New-Object System.Windows.Forms.Label; $sum.AutoSize = $false; $sum.AutoEllipsis = $true; $sum.UseMnemonic = $false; $sum.Location = New-Object System.Drawing.Point(12, 528); $sum.Size = New-Object System.Drawing.Size(976, 20); $sum.Anchor = 'Bottom,Left,Right'
@@ -1407,11 +1411,12 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
     $bCmd = & $mkBtn 'Command + evidence...' 118 160 'Bottom,Left'
     $bIn = & $mkBtn "What's inside..." 284 120 'Bottom,Left'
     $bFetch = & $mkBtn 'Fetch + check again' 410 150 'Bottom,Left'
+    $bArc = & $mkBtn 'Archive selected...' 566 150 'Bottom,Left'
     $bDel = & $mkBtn 'Delete selected...' 770 130 'Bottom,Right'
     $bClose = & $mkBtn 'Close' 906 82 'Bottom,Right'
     $bClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $dlg.CancelButton = $bClose
     $st = New-Object System.Windows.Forms.Label; $st.AutoSize = $false; $st.AutoEllipsis = $true; $st.UseMnemonic = $false; $st.Location = New-Object System.Drawing.Point(12, 590); $st.Size = New-Object System.Drawing.Size(976, 22); $st.Anchor = 'Bottom,Left,Right'
-    $dlg.Controls.AddRange(@($lDays, $num, $lDays2, $chkSafe, $btnAgain, $intro, $lv, $detail, $sum, $bFolder, $bCmd, $bIn, $bFetch, $bDel, $bClose, $st))
+    $dlg.Controls.AddRange(@($lDays, $num, $lDays2, $chkSafe, $btnAgain, $intro, $lv, $detail, $sum, $bFolder, $bCmd, $bIn, $bFetch, $bArc, $bDel, $bClose, $st))
     $tip = New-ThemedToolTip
     $tip.SetToolTip($num, 'Only projects whose last commit, file change or Claude Code session is at least this many days old are listed (config: cleanupDays).')
     $tip.SetToolTip($chkSafe, 'Hide the rows that cannot be deleted (Blocked), leaving Safe and Review rows.')
@@ -1420,6 +1425,7 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
     $tip.SetToolTip($bCmd, 'The exact command that would delete each selected folder, how to restore it, every check, and the git commands run with what they printed. Deletes nothing.')
     $tip.SetToolTip($bIn, 'How big each selected folder is and what is directly inside it. Deletes nothing.')
     $tip.SetToolTip($bFetch, 'Run git fetch --prune in each selected folder (updates only its remote-tracking branches, no working files), then check again. Use it when a folder is blocked because the remote has newer commits.')
+    $tip.SetToolTip($bArc, 'Zip each selected folder (one file instead of thousands) next to it (or into your archiveFolder) and check the zip by reading every file back. Nothing is deleted: the row then becomes Safe, and Delete selected removes the original after its own confirmation. Works for folders git cannot restore (no remote, uncommitted work).')
     $tip.SetToolTip($bDel, 'Review and confirm deleting the selected Safe and Review folders. Nothing is deleted before that window.')
 
     # One short status line (long text is cut; click for all of it), like the picker's.
@@ -1434,12 +1440,14 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
     $verdictOf = {
         param($path)
         if ($ctx.Del.ContainsKey($path)) { return [string]$ctx.Del[$path].Label }
-        if ($ctx.Results.ContainsKey($path)) { return [string]$ctx.Results[$path].Verdict }
+        if ($ctx.Arc.ContainsKey($path)) { return [string]$ctx.Arc[$path].Label }
+        if ($ctx.Results.ContainsKey($path)) { $rv = $ctx.Results[$path]; if ($rv.Verdict -eq 'Blocked' -and $rv.Archivable) { return 'Archive first' }; return [string]$rv.Verdict }
         'Checking...'
     }.GetNewClosure()
     $whyOf = {
         param($path)
         if ($ctx.Del.ContainsKey($path) -and $ctx.Del[$path].Why) { return [string]$ctx.Del[$path].Why }
+        if ($ctx.Arc.ContainsKey($path) -and $ctx.Arc[$path].Why) { return [string]$ctx.Arc[$path].Why }
         if ($ctx.Results.ContainsKey($path)) { return [string]$ctx.Results[$path].Summary }
         'Asking git and the remote...'
     }.GetNewClosure()
@@ -1456,6 +1464,12 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
         }
         if ($a.DeleteCommand) { $t += "`r`nDelete command:  $($a.DeleteCommand)`r`n" }
         if ($a.CloneCommand) { $t += "Restore with:    $($a.CloneCommand)`r`n" }
+        $remedy = $(if ($a.Verdict -ne 'Blocked') { 'Delete local copy (Delete selected...): ' + $(if ($a.Archive) { 'the verified zip is the way back.' } elseif ($a.OnlyCopy) { 'there is no remote, so it cannot be restored.' } else { 'it can be cloned back from its remote.' }) } elseif ($a.Archivable) { 'Archive selected..., then Delete selected...: the zip keeps what git cannot restore.' } else { 'Cannot be removed from here (see the [BLOCK] lines).' })
+        $t += "`r`nRemedy: $remedy`r`n"
+        if (@($a.Regen).Count) {
+            $t += "`r`nFolders a build can recreate (removing just these frees $(Format-Bytes $a.RegenBytes) and $('{0:N0}' -f $a.RegenFiles) files without deleting the project):`r`n"
+            foreach ($rg in $a.Regen) { $t += "  $($rg.Name)  $(Format-Bytes $rg.Bytes)  $('{0:N0}' -f $rg.Files) files`r`n" }
+        }
         $detail.Text = $t; $detail.SelectionStart = 0; $detail.SelectionLength = 0
     }.GetNewClosure()
 
@@ -1469,6 +1483,21 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
             if ($a.Verdict -eq 'Blocked') { $blocked++ } else { $ok++; if ($null -ne $a.SizeBytes) { $okBytes += [long]$a.SizeBytes } }
         }
         $line = "Deletable: $ok folder(s), $(Format-Bytes $okBytes).   Blocked: $blocked.   Still checking: $checking."
+        if ($ctx.Mode -eq 'audit') {
+            $tb = [long]0; $tf = [long]0; $ab = [long]0; $af = [long]0; $an = 0; $db = [long]0; $df = [long]0; $rb = [long]0; $rf = [long]0
+            foreach ($r in $ctx.AllRows) {
+                $p = [string]$r.Path; if ($ctx.Del.ContainsKey($p) -and $ctx.Del[$p].Stage -eq 'done') { continue }
+                if (-not $ctx.Results.ContainsKey($p)) { continue }
+                $a = $ctx.Results[$p]; if ($null -eq $a.SizeBytes) { continue }
+                $tb += [long]$a.SizeBytes; $tf += [long]$a.FileCount; $rb += [long]$a.RegenBytes; $rf += [long]$a.RegenFiles
+                if ($a.Verdict -ne 'Blocked') { $db += [long]$a.SizeBytes; $df += [long]$a.FileCount } elseif ($a.Archivable) { $an++; $ab += [long]$a.SizeBytes; $af += [long]$a.FileCount }
+            }
+            $line = "Projects: $(Format-Bytes $tb), $('{0:N0}' -f $tf) files.   Delete: $ok ($(Format-Bytes $db), $('{0:N0}' -f $df) files).   Archive first: $an ($(Format-Bytes $ab), $('{0:N0}' -f $af) files).   Rebuildable inside: $(Format-Bytes $rb), $('{0:N0}' -f $rf) files.   Checking: $checking."
+            $qg = [double]$Opts.QuotaGB; $qf = [double]$Opts.QuotaFiles; $ql = @()
+            if ($qg -gt 0) { $ql += ('{0:N0}% of the {1:N0} GB quota' -f (100.0 * $tb / ($qg * 1GB)), $qg) }
+            if ($qf -gt 0) { $ql += ('{0:N0}% of the {1:N0}-file quota' -f (100.0 * $tf / $qf), $qf) }
+            $intro.Text = $introBase + $(if ($ql.Count) { "`r`nProjects alone use " + ($ql -join ' and ') + " (your whole home folder counts, not just projects; set quotaGB / quotaFiles in config.json). Zipping or deleting frees bytes and files together." } else { "`r`nSet quotaGB and quotaFiles in config.json (Settings > Edit config.json) to see how much of your quota the projects use." })
+        }
         if ($ctx.Hidden) { $line += "   Hidden because Claude Code used them recently: $($ctx.Hidden)." }
         if ($ctx.Freed -gt 0) { $line += "   Freed so far: $(Format-Bytes $ctx.Freed)." }
         $sum.Text = $line
@@ -1481,7 +1510,9 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
         else { $cField = [System.Drawing.SystemColors]::Window; $cText = [System.Drawing.SystemColors]::WindowText; $cGood = [System.Drawing.Color]::FromArgb(222, 245, 226); $cWarn = [System.Drawing.Color]::FromArgb(196, 98, 0); $cErr = [System.Drawing.Color]::Firebrick; $cHint = [System.Drawing.SystemColors]::GrayText }
         $days = [int]$num.Value; $ctx.Hidden = 0
         $lv.BeginUpdate(); $lv.Items.Clear()
-        foreach ($r in $ctx.AllRows) {
+        $orderedRows = $ctx.AllRows
+        if ($ctx.Mode -eq 'audit') { $orderedRows = @($ctx.AllRows | Sort-Object @{ Expression = { $q = $_.Path; if ($ctx.Results.ContainsKey([string]$q) -and $null -ne $ctx.Results[[string]$q].SizeBytes) { [long]$ctx.Results[[string]$q].SizeBytes } else { [long]-1 } }; Descending = $true }) }
+        foreach ($r in $orderedRows) {
             $p = [string]$r.Path
             $done = $ctx.Del.ContainsKey($p)
             if ($ctx.Mode -eq 'discover' -and -not $done -and -not (& $Fn.Candidate $r $days $Opts.Open)) { continue }
@@ -1492,13 +1523,14 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
             $used = ''; if ($a -and $a.LastUsed) { $used = ([datetime]$a.LastUsed).ToString('yyyy-MM-dd') } elseif ($r.LastActiveDt) { $used = $r.LastActiveDt.ToString('yyyy-MM-dd') }
             $size = ''; if ($a -and $null -ne $a.SizeBytes) { $size = Format-Bytes $a.SizeBytes }
             $it = New-Object System.Windows.Forms.ListViewItem([string]$r.Name)
-            [void]$it.SubItems.Add($used); [void]$it.SubItems.Add($size); [void]$it.SubItems.Add($v); [void]$it.SubItems.Add((& $whyOf $p))
+            $fc = ''; if ($a -and $null -ne $a.FileCount) { $fc = '{0:N0}' -f [long]$a.FileCount }
+            [void]$it.SubItems.Add($used); [void]$it.SubItems.Add($size); [void]$it.SubItems.Add($v); [void]$it.SubItems.Add((& $whyOf $p)); [void]$it.SubItems.Add($fc)
             $it.Tag = $p; $it.UseItemStyleForSubItems = $false
             foreach ($s in $it.SubItems) { $s.BackColor = $cField; $s.ForeColor = $cText }
             switch -Regex ($v) {
                 '^(Safe|Deleted|Dry run)$' { $it.SubItems[3].BackColor = $cGood }
-                '^(Review|Deleting|Waiting|Verifying)' { $it.SubItems[3].ForeColor = $cWarn }
-                '^(Blocked|Failed|Skipped)$' { $it.SubItems[3].ForeColor = $cErr }
+                '^(Review|Deleting|Waiting|Verifying|Archive first|Archiving|Zipping)' { $it.SubItems[3].ForeColor = $cWarn }
+                '^(Blocked|Failed|Skipped|Archive failed)$' { $it.SubItems[3].ForeColor = $cErr }
                 default { $it.SubItems[3].ForeColor = $cHint }
             }
             [void]$lv.Items.Add($it)
@@ -1510,7 +1542,7 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
     $ctx.Redraw = $redraw
 
     # Start the read-only checks for these rows (all of them, or the selected ones with a fetch first).
-    $analysisOpts = @{ Parents = @($Opts.Parents); Folders = @($Opts.Folders); AppPaths = @($Opts.AppPaths); Open = @($Opts.Open); RefIndex = $Opts.RefIndex; Online = $true; Measure = $true; Fetch = $false }
+    $analysisOpts = @{ Parents = @($Opts.Parents); Folders = @($Opts.Folders); AppPaths = @($Opts.AppPaths); Open = @($Opts.Open); RefIndex = $Opts.RefIndex; Online = $true; Measure = $true; Fetch = $false; Archives = $ctx.Archives }
     $checkTimer = New-Object System.Windows.Forms.Timer; $checkTimer.Interval = 300
     $startChecks = {
         param($rowsToCheck, [bool]$fetch)
@@ -1617,19 +1649,19 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
     $bFetch.Add_Click({
         $rs = @(& $selectedResults); if (-not $rs.Count) { & $setStatus 'Select a project first.'; return }
         $q = "Run 'git fetch --prune' in $($rs.Count) selected folder(s)?`n`nIt only updates each repository's remote-tracking branches from its remote (no files in the working folder change), then the checks run again. Use it when a folder is blocked because the remote has newer commits than this clone."
-        if ([System.Windows.Forms.MessageBox]::Show($dlg, $q, 'Fetch from remote', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        if (-not (& $Fn.Ask $dlg 'Fetch from remote' $q)) { return }
         $paths = @($rs | ForEach-Object { [string]$_.Path })
         & $startChecks @($ctx.AllRows | Where-Object { $paths -contains [string]$_.Path }) $true
     }.GetNewClosure())
     $bDel.Add_Click({
         $rs = @(& $selectedResults)
         if (-not $rs.Count) { & $setStatus 'Select the projects to delete first.'; return }
-        $ok = @($rs | Where-Object { $_.Verdict -eq 'Safe' -or $_.Verdict -eq 'Review' })
-        $bad = @($rs | Where-Object { $_.Verdict -ne 'Safe' -and $_.Verdict -ne 'Review' })
-        if (-not $ok.Count) { [void][System.Windows.Forms.MessageBox]::Show($dlg, ("None of the selected projects can be deleted:`n`n" + (($bad | Select-Object -First 6 | ForEach-Object { $_.Name + ': ' + $_.Summary }) -join "`n")), 'Delete local copies', 'OK', 'Information'); return }
+        $ok = @($rs | Where-Object { ($_.Verdict -eq 'Safe' -or $_.Verdict -eq 'Review') -and -not $ctx.Arc.ContainsKey([string]$_.Path) })
+        $bad = @($rs | Where-Object { $ok -notcontains $_ })
+        if (-not $ok.Count) { & $Fn.Say $dlg 'Delete local copies' ("None of the selected projects can be deleted:`n`n" + (($bad | Select-Object -First 6 | ForEach-Object { $_.Name + ': ' + $_.Summary + $(if ($_.Archivable) { '  (can be archived first: Archive selected...)' } else { '' }) }) -join "`n")); return }
         if ($bad.Count) {
             $q = "$($bad.Count) of the selected project(s) cannot be deleted and are left out:`n`n" + (($bad | Select-Object -First 6 | ForEach-Object { $_.Name + ': ' + $_.Summary }) -join "`n") + "`n`nContinue with the other $($ok.Count)?"
-            if ([System.Windows.Forms.MessageBox]::Show($dlg, $q, 'Delete local copies', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+            if (-not (& $Fn.Ask $dlg 'Delete local copies' $q)) { return }
         }
         $answer = @(& $Fn.Confirm $dlg $ok $Fn $ctx.Parallel $ctx.DryRun)   # only an explicit $true as the last output goes ahead; anything else is Cancel
         if (-not $answer.Count -or $answer[-1] -isnot [bool] -or $answer[-1] -ne $true) { & $setStatus 'Cancelled. Nothing was deleted.'; return }
@@ -1642,11 +1674,91 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
         & $setStatus "Deleting $($ok.Count) folder(s) in the background, up to $($ctx.Parallel) at a time. You can keep using this window."
         $delTimer.Start(); & $redraw
     }.GetNewClosure())
+    # Archiving: each selected folder is zipped by a WoZip thread (a couple at a time); the zip is only accepted once it has been read back and the source re-counted.
+    $arcTimer = New-Object System.Windows.Forms.Timer; $arcTimer.Interval = 400
+    $arcTimer.Add_Tick({
+        $running = 0; foreach ($d in $ctx.Arc.Values) { if ($d.Stage -eq 'running') { $running++ } }
+        while ($running -lt 2 -and $ctx.ArcQueue.Count -gt 0) {
+            $p = [string]$ctx.ArcQueue[0]; $ctx.ArcQueue.RemoveAt(0); $d = $ctx.Arc[$p]
+            try {
+                $d.Job = & $Fn.ArchiveStart $p $d.Zip ([long]$d.Size) $d.Note
+                $d.Stage = 'running'; $d.Label = 'Archiving...'; $d.Why = "Zipping into $($d.Zip)"; $running++
+                & $Fn.Log "Archiving ${p} to $($d.Zip)"
+            } catch { $d.Stage = 'failed'; $d.Label = 'Archive failed'; $d.Why = "Could not start: $($_.Exception.Message)"; & $Fn.Log "Could not start archiving ${p}: $_" }
+        }
+        $changed = $false
+        foreach ($p in @($ctx.Arc.Keys)) {
+            $d = $ctx.Arc[$p]; if ($d.Stage -ne 'running') { continue }
+            $j = $d.Job
+            if (-not $j.Done) {
+                $lab = $(if ($j.Phase -ge 1) { 'Verifying zip...' } else { $pc = 0; if ($d.Size -gt 0) { $pc = [Math]::Min(99, [int](100.0 * $j.Bytes / $d.Size)) }; "Archiving $pc%" })
+                if ($lab -ne $d.Label) { $d.Label = $lab; $changed = $true }
+                continue
+            }
+            $changed = $true
+            if ($j.Error) { $d.Stage = 'failed'; $d.Label = 'Archive failed'; $d.Why = [string]$j.Error; & $Fn.Log "Archive of ${p} failed: $($j.Error)" }
+            else {
+                $zb = (Get-Item -LiteralPath $d.Zip).Length
+                $ctx.Archives[$p] = @{ Zip = $d.Zip; Bytes = [long]$zb }; $ctx.Arc.Remove($p); [void]$ctx.Recheck.Add($p)
+                & $Fn.Log "Archived ${p}: $($j.Files) file(s), $(Format-Bytes $j.Bytes) -> $($d.Zip) ($(Format-Bytes $zb)), read back and verified. Nothing was deleted."
+            }
+        }
+        $act = 0; foreach ($d in $ctx.Arc.Values) { if ($d.Stage -in 'queued', 'running') { $act++ } }; $ctx.ArcActive = $act
+        if ($ctx.Recheck.Count -gt 0 -and -not $ctx.Task) {
+            $paths = @($ctx.Recheck | ForEach-Object { [string]$_ }); $ctx.Recheck.Clear()
+            & $startChecks @($ctx.AllRows | Where-Object { $paths -contains [string]$_.Path }) $false
+            & $setStatus "Archived $($paths.Count) folder(s) and verified the zip(s). Checking them again: they can now be deleted with Delete selected..."
+        }
+        if ($changed) { & $redraw; & $showDetail }
+        if ($act -eq 0 -and $ctx.Recheck.Count -eq 0) { $arcTimer.Stop(); $bArc.Enabled = $true; if (-not $ctx.Task) { & $updateSummary } }
+    }.GetNewClosure())
+    $bArc.Add_Click({
+        $rs = @(& $selectedResults)
+        if (-not $rs.Count) { & $setStatus 'Select the projects to archive first.'; return }
+        $can = @($rs | Where-Object { $_.Archivable -and -not $ctx.Archives.ContainsKey([string]$_.Path) -and -not $ctx.Arc.ContainsKey([string]$_.Path) -and -not $ctx.Del.ContainsKey([string]$_.Path) })
+        if (-not $can.Count) {
+            & $Fn.Say $dlg 'Archive' ('Nothing selected can be archived:' + [Environment]::NewLine + [Environment]::NewLine + ((@($rs | Select-Object -First 6 | ForEach-Object { $_.Name + ': ' + $(if ($ctx.Archives.ContainsKey([string]$_.Path)) { 'already archived (use Delete selected...).' } else { $_.Summary }) })) -join [Environment]::NewLine))
+            return
+        }
+        $dest = & $Fn.ArchiveFolder $dlg $false   # $null = cancelled, empty = the default: next to each project
+        if ($null -eq $dest) { & $setStatus 'Cancelled. No archive was made.'; return }
+        $nl = [Environment]::NewLine
+        $tot = [long]0; foreach ($a in $can) { if ($null -ne $a.SizeBytes) { $tot += [long]$a.SizeBytes } }
+        $home = $env:USERPROFILE.TrimEnd('\')
+        $dest = [string]$dest
+        $dirs = $(if ($dest) { @($dest) } else { @($can | ForEach-Object { Split-Path -Parent ([string]$_.Path) } | Select-Object -Unique) })
+        $inHome = [bool](@($dirs | Where-Object { $_.TrimEnd('\') -ieq $home -or $_.StartsWith($home + '\', [StringComparison]::OrdinalIgnoreCase) }).Count)
+        $where = $(if ($dest) { "into:${nl}${nl}  $dest" } else { "next to each project, in the folder that holds it:${nl}${nl}  " + ($dirs -join "${nl}  ") })
+        $q = "Zip $($can.Count) folder(s) ($(Format-Bytes $tot) now, usually much less zipped) $where$nl$nl" + (@($can | Select-Object -First 8 | ForEach-Object { '  ' + $_.Name }) -join $nl) + $(if ($can.Count -gt 8) { "$nl  ... and $($can.Count - 8) more" } else { '' })
+        $q += "${nl}${nl}Each zip is read back and the folder re-counted before it is accepted. Nothing is deleted by this step; afterwards the folders become Safe and Delete selected... asks again."
+        if ($inHome) { $q += "${nl}${nl}Note: that location is inside your home folder, so the zips still count against a home quota (as one file each). Choose a folder on another drive or share to free the space." }
+        $q += "${nl}${nl}Yes = create the zip files.  No = choose a different folder."
+        $go = & $Fn.Ask $dlg 'Archive' $q
+        if (-not $go) {
+            $dest = & $Fn.ArchiveFolder $dlg $true
+            if ($null -eq $dest -or -not [string]$dest) { & $setStatus 'Cancelled. No archive was made.'; return }
+            $dest = [string]$dest
+        }
+        $stamp = (Get-Date).ToString('yyyyMMdd-HHmm')
+        foreach ($a in $can) {
+            $p = [string]$a.Path; $zd = $(if ($dest) { $dest } else { Split-Path -Parent $p }); $zip = Join-Path $zd ((Split-Path -Leaf $p) + '-' + $stamp + '.zip'); $k = 1
+            while (Test-Path -LiteralPath $zip) { $k++; $zip = Join-Path $zd ((Split-Path -Leaf $p) + '-' + $stamp + '-' + $k + '.zip') }
+            $ctx.Arc[$p] = @{ Stage = 'queued'; Label = 'Waiting...'; Why = 'Waiting to be zipped.'; Job = $null; Zip = $zip; Size = $(if ($null -ne $a.SizeBytes) { [long]$a.SizeBytes } else { [long]0 }); Note = (& $Fn.ArchiveNote $a $zip) }
+            [void]$ctx.ArcQueue.Add($p)
+        }
+        $bArc.Enabled = $false
+        & $setStatus "Archiving $($can.Count) folder(s) $(if ($dest) { "to $dest" } else { 'next to each project' }) in the background. You can keep using this window."
+        $arcTimer.Start(); & $redraw
+    }.GetNewClosure())
     $dlg.Add_FormClosing({
         param($s, $e)
+        if ($ctx.ArcActive -gt 0) {
+            if (-not (& $Fn.Ask $dlg 'Archive' "$($ctx.ArcActive) archive(s) are still being made. Closing cancels them and removes the unfinished zip files (the folders are untouched).`n`nClose anyway?")) { $e.Cancel = $true; return }
+            $ctx.ArcQueue.Clear(); foreach ($d in $ctx.Arc.Values) { if ($d.Job) { $d.Job.Cancel = $true } }
+        }
         if ($ctx.Active -gt 0) {
             $q = "$($ctx.Active) folder(s) are still being deleted. Closing this window does not stop a deletion that already started; folders still waiting will not be deleted.`n`nClose anyway?"
-            if ([System.Windows.Forms.MessageBox]::Show($dlg, $q, 'Delete local copies', 'YesNo', 'Warning') -ne [System.Windows.Forms.DialogResult]::Yes) { $e.Cancel = $true; return }
+            if (-not (& $Fn.Ask $dlg 'Delete local copies' $q)) { $e.Cancel = $true; return }
             $ctx.Queue.Clear()
         }
         $checkTimer.Stop(); if ($ctx.Task) { & $Fn.Stop $ctx.Task; $ctx.Task = $null }
@@ -1660,8 +1772,8 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
         if ($lv.Items.Count -and $ctx.Mode -ne 'discover') { $lv.Items[0].Selected = $true }
     }.GetNewClosure())
     [void]$dlg.ShowDialog($OwnerForm)
-    $checkTimer.Dispose(); $delTimer.Dispose(); $dlg.Dispose()
-    @{ Deleted = @($ctx.Deleted); Freed = [long]$ctx.Freed }
+    $checkTimer.Dispose(); $delTimer.Dispose(); $arcTimer.Dispose(); $dlg.Dispose()
+    @{ Deleted = @($ctx.Deleted); Freed = [long]$ctx.Freed; Archived = @($ctx.Archives.Keys) }
 }
 
 # Opens the cleanup window for the picker (Mode 'selected': the rows you right-clicked; 'discover': candidates among every row). $CleanupFn is built in the main flow.
@@ -1669,7 +1781,7 @@ function Invoke-PickerCleanup($OwnerForm, $PickRows, [string]$Mode, [string[]]$O
     $all = @($script:rows | ForEach-Object { [string]$_.Path })
     $opts = @{
         Mode = $Mode; Days = $(if ($Mode -eq 'discover') { [int]$cfg.cleanupDays } else { 0 }); Parallel = [Math]::Max(1, [Math]::Min(8, [int]$cfg.cleanupParallel))
-        Open = @($OpenNames); Parents = @($Roots); Folders = @($ExtraProjects); AppPaths = @($PSScriptRoot, $ConfigDir)
+        Open = @($OpenNames); Parents = @($Roots); Folders = @($ExtraProjects); AppPaths = @($PSScriptRoot, $ConfigDir); QuotaGB = [double]$cfg.quotaGB; QuotaFiles = [double]$cfg.quotaFiles
         RefIndex = (Get-ClaudeRefIndex $all); DryRun = [bool]$DryRun
     }
     Initialize-DiskType
@@ -1925,6 +2037,107 @@ function Format-Bytes([double]$b) {
     '{0:N0} B' -f $b
 }
 
+# ---- archive: zip a project folder (one file instead of thousands, which is what a file-count quota needs) and prove the zip is complete.
+# WoZip runs on its own thread (the UI polls its fields). It never follows or stores links, writes to "<zip>.partial" and only renames it to the
+# final name after reading every entry back and re-counting the source (files, bytes, newest file time): a zip that fails any step is deleted.
+# It only READS the project folder; the original is removed later, by the same confirmed delete as everywhere else.
+function Initialize-ZipType {
+    if ('WoZip' -as [type]) { return }
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -ReferencedAssemblies 'System.IO.Compression' -TypeDefinition @'
+using System; using System.Collections.Generic; using System.IO; using System.IO.Compression; using System.Text; using System.Threading;
+public class WoZip {
+  public string Src, Dst, Note, Error;
+  public volatile bool Done, Cancel; public volatile int Phase;
+  public long Files, Bytes, Dirs, Links, ExpectBytes, ZipBytes;
+  public List<string> LinkNames = new List<string>();
+  Thread th;
+  public WoZip(string src, string dst, string note, long expectBytes) { Src = src.TrimEnd('\\'); Dst = dst; Note = note; ExpectBytes = expectBytes; }
+  public void Start() { th = new Thread(Run); th.IsBackground = true; th.Start(); }
+  static string LP(string p) { if (p.StartsWith("\\\\?\\")) return p; if (p.StartsWith("\\\\")) return "\\\\?\\UNC\\" + p.Substring(2); return "\\\\?\\" + p; }
+  static void Tally(string root, out long files, out long bytes, out long newest) {
+    files = 0; bytes = 0; newest = 0;
+    Stack<string> todo = new Stack<string>(); todo.Push(root);
+    while (todo.Count > 0) {
+      DirectoryInfo di = new DirectoryInfo(LP(todo.Pop()));
+      foreach (FileSystemInfo fi in di.EnumerateFileSystemInfos()) {
+        if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+        if ((fi.Attributes & FileAttributes.Directory) != 0) { todo.Push(fi.FullName); continue; }
+        FileInfo f = (FileInfo)fi; files++; bytes += f.Length; long t = f.LastWriteTimeUtc.Ticks; if (t > newest) newest = t;
+      }
+    }
+  }
+  void Run() {
+    string part = Dst + ".partial";
+    try {
+      if (File.Exists(Dst)) throw new IOException("The archive file already exists: " + Dst);
+      string top = Path.GetFileName(Src); long newest = 0;
+      byte[] buf = new byte[81920];
+      using (FileStream fs = new FileStream(part, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+      using (ZipArchive za = new ZipArchive(fs, ZipArchiveMode.Create, false)) {
+        ZipArchiveEntry me = za.CreateEntry(top + "/WRANGLER-ARCHIVE.txt", CompressionLevel.Optimal);
+        using (StreamWriter w = new StreamWriter(me.Open(), new UTF8Encoding(false))) { w.Write(Note); }
+        Stack<string[]> todo = new Stack<string[]>(); todo.Push(new string[] { Src, top });
+        while (todo.Count > 0) {
+          string[] cur = todo.Pop(); bool any = false;
+          DirectoryInfo di = new DirectoryInfo(LP(cur[0]));
+          foreach (FileSystemInfo fi in di.EnumerateFileSystemInfos()) {
+            if (Cancel) throw new OperationCanceledException("Cancelled.");
+            any = true; string rel = cur[1] + "/" + fi.Name;
+            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) { Links++; if (LinkNames.Count < 50) LinkNames.Add(rel); continue; }
+            if ((fi.Attributes & FileAttributes.Directory) != 0) { Dirs++; todo.Push(new string[] { fi.FullName, rel }); continue; }
+            FileInfo f = (FileInfo)fi; long t = f.LastWriteTimeUtc.Ticks; if (t > newest) newest = t;
+            ZipArchiveEntry en = za.CreateEntry(rel, CompressionLevel.Optimal);
+            DateTime lw = f.LastWriteTime; if (lw.Year < 1980 || lw.Year > 2107) lw = new DateTime(1980, 1, 1);
+            en.LastWriteTime = lw; long copied = 0;
+            using (Stream o = en.Open())
+            using (FileStream i = new FileStream(LP(f.FullName), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920)) {
+              int n; while ((n = i.Read(buf, 0, buf.Length)) > 0) { if (Cancel) throw new OperationCanceledException("Cancelled."); o.Write(buf, 0, n); copied += n; Bytes += n; }
+            }
+            Files++;
+          }
+          if (!any && cur[1] != top) za.CreateEntry(cur[1] + "/");
+        }
+      }
+      ZipBytes = new FileInfo(part).Length; Phase = 1;
+      long vf = 0, vb = 0;
+      using (FileStream fs = new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.Read))
+      using (ZipArchive za = new ZipArchive(fs, ZipArchiveMode.Read)) {
+        foreach (ZipArchiveEntry e in za.Entries) {
+          if (Cancel) throw new OperationCanceledException("Cancelled.");
+          if (e.FullName.EndsWith("/") || e.FullName == top + "/WRANGLER-ARCHIVE.txt") continue;
+          long got = 0; using (Stream s = e.Open()) { int n; while ((n = s.Read(buf, 0, buf.Length)) > 0) got += n; }
+          if (got != e.Length) throw new IOException("Reading " + e.FullName + " back from the zip gave a different size.");
+          vf++; vb += got;
+        }
+      }
+      if (vf != Files || vb != Bytes) throw new IOException("The zip holds " + vf + " file(s) / " + vb + " bytes but " + Files + " file(s) / " + Bytes + " bytes were written.");
+      long f2, b2, n2; Tally(Src, out f2, out b2, out n2);
+      if (f2 != Files || b2 != Bytes || n2 != newest) throw new IOException("The folder changed while it was being archived (a file was added, removed or edited). Archive it again.");
+      File.Move(part, Dst); Phase = 2;
+    } catch (Exception ex) { Error = ex.Message; try { File.Delete(part); } catch (Exception) { } }
+    Done = true;
+  }
+}
+'@
+}
+
+# PowerShell command that puts an archived folder back (shown in the confirm window, the log and the note inside the zip; never run by the app).
+function Get-ArchiveRestoreCommand([string]$Zip, [string]$Dir) {
+    $parent = Split-Path -Parent $Dir
+    'powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath ''' + ($Zip -replace "'", "''") + ''' -DestinationPath ''' + ($parent -replace "'", "''") + '''"'
+}
+
+# Starts zipping $Dir into $Zip on a background thread and returns the WoZip job (poll .Done / .Error / .Bytes / .Phase). Refuses a zip inside the folder itself.
+function Start-ArchiveJob([string]$Dir, [string]$Zip, [long]$ExpectBytes, [string]$Note) {
+    Initialize-ZipType
+    $full = [System.IO.Path]::GetFullPath($Dir).TrimEnd('\'); $z = [System.IO.Path]::GetFullPath($Zip)
+    if ($z.StartsWith($full + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "The archive would be inside the folder it archives ($z)." }
+    $zd = Split-Path -Parent $z; if (-not (Test-Path -LiteralPath $zd)) { New-Item -ItemType Directory -Force -Path $zd | Out-Null }
+    $j = New-Object WoZip $full, $z, $Note, $ExpectBytes
+    $j.Start(); $j
+}
+
 # Runs git in $Dir without a window, never prompts for credentials, never waits longer than $TimeoutSec. Returns { Code; Out; Err; TimedOut }.
 function Invoke-GitCapture([string]$Dir, [string[]]$GitArgs, [int]$TimeoutSec = 30, [string]$InputText = $null) {
     $q = { param([string]$s) $t = ($s -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1'; '"' + $t + '"' }
@@ -2029,14 +2242,20 @@ function Get-CleanupDeleteCommand([string]$Path) {
 # the Checks behind it, the git output (Evidence), and, for a folder that is allowed to be deleted at all, size and commands.
 function Get-CleanupAssessment {
     param([string]$Dir, [string[]]$AllowedParents = @(), [string[]]$AllowedFolders = @(), [string[]]$AppPaths = @(), [bool]$IsOpen = $false, $RefIndex = $null,
-          $LastActive = $null, [bool]$Online = $true, [bool]$Fetch = $false, [bool]$Measure = $true, [bool]$ProbeLock = $false)
+          $LastActive = $null, [bool]$Online = $true, [bool]$Fetch = $false, [bool]$Measure = $true, [bool]$ProbeLock = $false, [string]$ArchivedTo = '', [long]$ArchiveBytes = 0)
     $checks = New-Object System.Collections.ArrayList
     $ev = New-Object System.Text.StringBuilder
     $mask = { param([string]$s) [regex]::Replace($s, '(?<=://)[^/@\s]+@', '') }   # user:token@ in a remote URL never reaches the screen or the log
     $add = { param([string]$s, [string]$t, [string]$d) [void]$checks.Add([pscustomobject]@{ State = $s; Title = $t; Detail = (& $mask $d) }) }
+    $dataTitles = New-Object System.Collections.Generic.List[string]
+    $addD = {
+        param([string]$s, [string]$t, [string]$d)
+        if ($ArchivedTo -and ($s -eq 'block' -or $s -eq 'warn')) { & $add 'info' $t ($d + ' (kept in the archive.)') }
+        else { & $add $s $t $d; if ($s -eq 'block') { [void]$dataTitles.Add($t) } }
+    }
     $full = $Dir; try { $full = [System.IO.Path]::GetFullPath($Dir).TrimEnd('\') } catch { }
     $res = [pscustomobject]@{ Path = $full; Name = (Split-Path -Leaf $full); Verdict = 'Blocked'; Summary = ''; Blockers = @(); Warnings = @(); Checks = @(); Evidence = ''
-        SizeBytes = $null; FileCount = $null; Top = @(); LastUsed = $null; Remote = ''; RemoteName = ''; DeleteCommand = ''; CloneCommand = ''; Links = 0; Allowed = $false; OnlyCopy = $false }
+        SizeBytes = $null; FileCount = $null; Top = @(); LastUsed = $null; Remote = ''; RemoteName = ''; DeleteCommand = ''; CloneCommand = ''; Links = 0; Allowed = $false; OnlyCopy = $false; Archivable = $false; Archive = ''; Regen = @(); RegenBytes = [long]0; RegenFiles = [long]0 }
     $nz = { param($p) try { ([System.IO.Path]::GetFullPath([string]$p)).TrimEnd('\') } catch { ([string]$p).TrimEnd('\') } }
     $git = {
         param([string[]]$a, [int]$t = 30, [string]$in = $null)
@@ -2054,6 +2273,9 @@ function Get-CleanupAssessment {
         $res.Verdict = $(if ($blk.Count) { 'Blocked' } elseif ($wrn.Count) { 'Review' } else { 'Safe' })
         $res.Summary = $(if ($blk.Count) { [string]$blk[0].Title + ': ' + [string]$blk[0].Detail } elseif ($wrn.Count) { [string]$wrn[0].Title + ': ' + [string]$wrn[0].Detail } else { "All of it is on $($res.RemoteName)." })
         $res.Summary = (($res.Summary -split "\r?\n")[0])
+        # Archivable: nothing blocks it except things a zip keeps (uncommitted work, stashes, unpushed commits, no remote, untracked files).
+        $res.Archivable = [bool]($res.Allowed -and -not @($blk | Where-Object { $dataTitles -notcontains $_.Title }).Count)
+        if ($ArchivedTo) { $res.Archive = $ArchivedTo; $res.CloneCommand = Get-ArchiveRestoreCommand $ArchivedTo $full; if ($res.Verdict -ne 'Blocked') { $res.Summary = "Archived and verified: $ArchivedTo" } }
         if ($res.Allowed -and $res.Verdict -ne 'Blocked') { $c = Get-CleanupDeleteCommand $full; $res.DeleteCommand = $c.Display }
         $res
     }
@@ -2085,15 +2307,15 @@ function Get-CleanupAssessment {
     $remoteName = ''; $remoteUrl = ''
     if (-not $isRepo) {
         if (Test-Path -LiteralPath $gitDir) { & $add 'block' 'Repository' 'This is a linked worktree or submodule (.git is a file); its real repository is elsewhere.' }
-        else { & $add 'block' 'Repository' 'Not a git repository: there is no remote copy to restore it from.' }
+        else { & $addD 'block' 'Repository' 'Not a git repository: there is no remote copy to restore it from.' }
     } else {
         $rc = & $git @('config', '--get-regexp', '^remote\..+\.url$')
         $remotes = [ordered]@{}
         foreach ($l in @($rc.Out -split "\r?\n")) { if ($l -match '^remote\.(.+)\.url\s+(.+)$') { $remotes[$Matches[1]] = $Matches[2].Trim() } }
         if (-not $remotes.Count) {
             # Not a blocker: you may want to throw a scratch project away. It is a warning you must accept, because nothing can bring the folder back.
-            $res.OnlyCopy = $true
-            & $add 'warn' 'Only copy' 'No remote is configured, so this folder is the ONLY copy: its commits, branches and files exist nowhere else. Deleting it cannot be undone and there is no command to restore it.'
+            $res.OnlyCopy = -not $ArchivedTo
+            & $addD 'warn' 'Only copy' 'No remote is configured, so this folder is the ONLY copy: its commits, branches and files exist nowhere else. Deleting it cannot be undone and there is no command to restore it.'
         }
         else {
             $remoteName = $(if ($remotes.Contains('origin')) { 'origin' } else { @($remotes.Keys)[0] }); $remoteUrl = & $mask ([string]$remotes[$remoteName])
@@ -2101,7 +2323,7 @@ function Get-CleanupAssessment {
             $localRemote = $null
             if ($remoteUrl -match '^file:///(.+)$') { $localRemote = ($Matches[1] -replace '/', '\') } elseif ($remoteUrl -match '^([A-Za-z]:[\\/]|\\\\)') { $localRemote = $remoteUrl -replace '/', '\' }
             if ($localRemote -and (((& $nz $localRemote) -ieq $full) -or (& $nz $localRemote).StartsWith($full + '\', [StringComparison]::OrdinalIgnoreCase))) {
-                & $add 'block' 'Remote' "The remote '$remoteName' is a folder inside this one ($remoteUrl); deleting would delete the 'remote' too."
+                & $addD 'block' 'Remote' "The remote '$remoteName' is a folder inside this one ($remoteUrl); deleting would delete the 'remote' too."
             } else { & $add 'ok' 'Remote' "$remoteName = $remoteUrl" }
         }
         # worktrees, stashes, changes
@@ -2110,17 +2332,17 @@ function Get-CleanupAssessment {
         if ($others.Count) { & $add 'block' 'Worktrees' ("It has other checked-out worktrees (their work is not checked here): " + ($others -join '; ')) } else { & $add 'ok' 'Worktrees' 'No other worktrees.' }
         $sh = & $git @('stash', 'list')
         $stashes = @($sh.Out -split "\r?\n" | Where-Object { $_ })
-        if ($stashes.Count) { & $add 'block' 'Stashes' "$($stashes.Count) stashed change(s) exist only here (git stash list)." } else { & $add 'ok' 'Stashes' 'No stashes.' }
+        if ($stashes.Count) { & $addD 'block' 'Stashes' "$($stashes.Count) stashed change(s) exist only here (git stash list)." } else { & $add 'ok' 'Stashes' 'No stashes.' }
         $st = & $git @('status', '--porcelain=v1')
         $changes = @($st.Out -split "\r?\n" | Where-Object { $_ })
-        if ($st.Code -ne 0) { & $add 'block' 'Working tree' ("git status failed: " + $st.Err.Trim()) }
-        elseif ($changes.Count) { & $add 'block' 'Working tree' ("$($changes.Count) uncommitted or untracked change(s), for example: " + (($changes | Select-Object -First 4) -join ' | ')) }
+        if ($st.Code -ne 0) { & $addD 'block' 'Working tree' ("git status failed: " + $st.Err.Trim()) }
+        elseif ($changes.Count) { & $addD 'block' 'Working tree' ("$($changes.Count) uncommitted or untracked change(s), for example: " + (($changes | Select-Object -First 4) -join ' | ')) }
         else { & $add 'ok' 'Working tree' 'Clean: nothing uncommitted or untracked.' }
 
-        if ($remoteName) {
+        if ($remoteName -and -not $ArchivedTo) {
             if ($Fetch) {
                 $fr = & $git @('fetch', '--prune', '--quiet', $remoteName) 120
-                if ($fr.Code -ne 0) { & $add 'block' 'Fetch' ("git fetch $remoteName failed: " + (($fr.Err.Trim() -split "\r?\n")[0])) } else { & $add 'ok' 'Fetch' "Fetched $remoteName." }
+                if ($fr.Code -ne 0) { & $addD 'block' 'Fetch' ("git fetch $remoteName failed: " + (($fr.Err.Trim() -split "\r?\n")[0])) } else { & $add 'ok' 'Fetch' "Fetched $remoteName." }
             }
             # What is on the remote right now (read-only), versus what only exists here.
             $unpushed = $null; $unpushedLog = @(); $how = ''
@@ -2128,7 +2350,7 @@ function Get-CleanupAssessment {
             if ($Online) {
                 $lsr = & $git @('ls-remote', '--heads', '--tags', $remoteName) 30
                 if ($lsr.Code -ne 0) {
-                    & $add 'block' 'Remote copy' ("Could not ask $remoteName ($remoteUrl): " + (($lsr.Err.Trim() -split "\r?\n")[0]) + ' Nothing can be confirmed without it.')
+                    & $addD 'block' 'Remote copy' ("Could not ask $remoteName ($remoteUrl): " + (($lsr.Err.Trim() -split "\r?\n")[0]) + ' Nothing can be confirmed without it.')
                 } else {
                     $heads = @(); $rtags = @{}
                     foreach ($l in @($lsr.Out -split "\r?\n")) {
@@ -2149,15 +2371,15 @@ function Get-CleanupAssessment {
                         if ($unpushed -and $unknown) { $unpushedLog += "($remoteName has $unknown branch tip(s) this clone does not have yet; 'Fetch from remote' brings them in so they can be compared.)" }
                         $mt = & $git @('tag', '--list')
                         $lost = @($mt.Out -split "\r?\n" | Where-Object { $_ -and -not $rtags.ContainsKey($_) })
-                        if ($lost.Count) { & $add 'warn' 'Tags' ("$($lost.Count) local tag(s) are not on $remoteName and would be lost: " + (($lost | Select-Object -First 6) -join ', ')) }
-                    } else { & $add 'block' 'Remote copy' ('Could not compare with the remote: ' + (($cnt.Err.Trim() -split "\r?\n")[0])) }
+                        if ($lost.Count) { & $addD 'warn' 'Tags' ("$($lost.Count) local tag(s) are not on $remoteName and would be lost: " + (($lost | Select-Object -First 6) -join ', ')) }
+                    } else { & $addD 'block' 'Remote copy' ('Could not compare with the remote: ' + (($cnt.Err.Trim() -split "\r?\n")[0])) }
                 }
             } elseif ($local.Code -eq 0 -and "$($local.Out)".Trim() -match '^\d+$') {
                 $unpushed = [int]"$($local.Out)".Trim(); $how = "your remote-tracking branches as of the last fetch (offline)"
                 if ($unpushed) { $lg = & $git @('log', '--branches', 'HEAD', '--not', '--remotes', '--oneline', '--decorate', '--max-count=12'); $unpushedLog = @($lg.Out -split "\r?\n" | Where-Object { $_ }) }
             }
             if ($null -ne $unpushed) {
-                if ($unpushed -gt 0) { & $add 'block' 'Unpushed commits' (("$unpushed commit(s) exist only on this computer (compared with $how): ") + ($unpushedLog -join ' | ')) }
+                if ($unpushed -gt 0) { & $addD 'block' 'Unpushed commits' (("$unpushed commit(s) exist only on this computer (compared with $how): ") + ($unpushedLog -join ' | ')) }
                 else { & $add 'ok' 'Unpushed commits' "Every commit on every local branch is on $how." }
             }
         }
@@ -2167,9 +2389,18 @@ function Get-CleanupAssessment {
         $ignored = @($ig.Out -split "\r?\n" | Where-Object { $_ })
         $rx = '(^|/)(\.env[^/]*|[^/]*\.(pem|key|pfx|p12|kdbx|ppk|keystore|jks)|id_(rsa|dsa|ecdsa|ed25519)|[^/]*(secret|credential|token|password)[^/]*|\.npmrc|\.pypirc|[^/]*\.local\.[^/]+|[^/]*\.(sqlite3?|db|sql|bak))/?$'
         $special = @($ignored | Where-Object { $_ -match $rx })
-        if ($special.Count) { & $add 'warn' 'Ignored files' ("$($special.Count) file(s) git ignores that may be secrets or local-only data and would be lost: " + (($special | Select-Object -First 8) -join ', ') + $(if ($special.Count -gt 8) { ' ...' } else { '' })) }
+        if ($special.Count) { & $addD 'warn' 'Ignored files' ("$($special.Count) file(s) git ignores that may be secrets or local-only data and would be lost: " + (($special | Select-Object -First 8) -join ', ') + $(if ($special.Count -gt 8) { ' ...' } else { '' })) }
         elseif ($ignored.Count) { & $add 'info' 'Ignored files' ("$($ignored.Count) ignored item(s) (builds, caches, dependencies) go too and are not on the remote, for example: " + (($ignored | Select-Object -First 5) -join ', ')) }
         else { & $add 'ok' 'Ignored files' 'No ignored files.' }
+    }
+
+    # 2b. Archived first: the zip must exist and still be the size it had when it was verified.
+    if ($ArchivedTo) {
+        if (Test-Path -LiteralPath $ArchivedTo -PathType Leaf) {
+            $zl = (Get-Item -LiteralPath $ArchivedTo).Length
+            if ($ArchiveBytes -gt 0 -and $zl -ne $ArchiveBytes) { & $add 'block' 'Archive' "The zip is not the size it had when it was verified ($zl bytes instead of $ArchiveBytes): $ArchivedTo" }
+            else { & $add 'ok' 'Archive' "Verified zip: $ArchivedTo ($(Format-Bytes $zl)). Restore with: $(Get-ArchiveRestoreCommand $ArchivedTo $full)" }
+        } else { & $add 'block' 'Archive' "The zip file is missing: $ArchivedTo" }
     }
 
     # 3. Claude Code and other projects that refer to this folder by path.
@@ -2189,8 +2420,11 @@ function Get-CleanupAssessment {
             Initialize-DiskType
             $mi = [WoDisk]::Measure((ConvertTo-LongPath $full))
             $res.SizeBytes = [long]$mi.Bytes; $res.FileCount = [long]$mi.Files; $res.Links = [int]$mi.Links
+            $regenNames = 'node_modules', '.venv', 'venv', 'env', '__pycache__', '.tox', '.pytest_cache', '.mypy_cache', '.next', '.nuxt', '.gradle', '.cache', 'target', 'build', 'dist', 'out', 'obj', 'bin', 'packages', '.terraform', '.angular', '.parcel-cache', '.turbo'
+            $res.Regen = @($mi.Top.GetEnumerator() | Where-Object { $regenNames -contains $_.Key -and $_.Value[1] -gt 0 } | Sort-Object { $_.Value[0] } -Descending | ForEach-Object { [pscustomobject]@{ Name = $_.Key; Bytes = [long]$_.Value[0]; Files = [long]$_.Value[1] } })
+            foreach ($rg in $res.Regen) { $res.RegenBytes += $rg.Bytes; $res.RegenFiles += $rg.Files }
             $res.Top = @($mi.Top.GetEnumerator() | Sort-Object { $_.Value[0] } -Descending | ForEach-Object { [pscustomobject]@{ Name = $_.Key; Bytes = [long]$_.Value[0]; Files = [long]$_.Value[1] } })
-            if ($mi.NestedGit.Count) { & $add 'block' 'Nested repositories' ("Another git repository is inside this folder; its commits and changes are not checked here: " + (($mi.NestedGit | Select-Object -First 3 | ForEach-Object { $_ -replace '^\\\\\?\\', '' }) -join '; ')) }
+            if ($mi.NestedGit.Count) { & $addD 'block' 'Nested repositories' ("Another git repository is inside this folder; its commits and changes are not checked here: " + (($mi.NestedGit | Select-Object -First 3 | ForEach-Object { $_ -replace '^\\\\\?\\', '' }) -join '; ')) }
             & $add 'info' 'Size' ("$(Format-Bytes $mi.Bytes) in $($mi.Files) file(s)" + $(if ($mi.Links) { "; $($mi.Links) link(s) inside are removed as links, what they point to is not touched" } else { '' }) + $(if ($mi.Errors) { "; $($mi.Errors) item(s) could not be read" } else { '' }) + '.')
         } catch { & $add 'info' 'Size' "Could not measure: $($_.Exception.Message)" }
     }
@@ -2214,7 +2448,7 @@ function Get-CleanupAssessment {
 # $Items: @{ Key = <path>; Args = <Get-CleanupAssessment parameters as a hashtable> }.
 function Start-CleanupAnalysis($Items, [int]$PoolSize = 4) {
     Initialize-DiskType
-    $fns = 'Initialize-DiskType', 'Invoke-GitCapture', 'Format-Bytes', 'ConvertTo-LongPath', 'Get-ClaudeLastUsed', 'Find-ClaudeRefs', 'Get-CleanupDeleteCommand', 'Get-CleanupAssessment'
+    $fns = 'Initialize-DiskType', 'Invoke-GitCapture', 'Format-Bytes', 'ConvertTo-LongPath', 'Get-ClaudeLastUsed', 'Find-ClaudeRefs', 'Get-CleanupDeleteCommand', 'Get-ArchiveRestoreCommand', 'Get-CleanupAssessment'
     $defs = ($fns | ForEach-Object { "function $_ {`n" + (Get-Item "function:$_").ScriptBlock.ToString() + "`n}" }) -join "`n"
     $body = [scriptblock]::Create('param($a)' + "`n" + $defs + "`n" + 'Get-CleanupAssessment @a')
     $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Max(1, $PoolSize)); $pool.Open()
@@ -2274,7 +2508,8 @@ function Test-CleanupCandidate($Row, [int]$Days, [string[]]$OpenNames) {
 # Parameters shared by every assessment of one scan.
 function New-CleanupArgs($Row, [hashtable]$O) {
     @{ Dir = [string]$Row.Path; AllowedParents = @($O.Parents); AllowedFolders = @($O.Folders); AppPaths = @($O.AppPaths); IsOpen = [bool](@($O.Open) -contains $Row.Name)
-       RefIndex = $O.RefIndex; LastActive = $Row.LastActiveDt; Online = [bool]$O.Online; Fetch = [bool]$O.Fetch; Measure = [bool]$O.Measure; ProbeLock = [bool]$O.ProbeLock }
+       RefIndex = $O.RefIndex; LastActive = $Row.LastActiveDt; Online = [bool]$O.Online; Fetch = [bool]$O.Fetch; Measure = [bool]$O.Measure; ProbeLock = [bool]$O.ProbeLock
+       ArchivedTo = $(if ($O.Archives -and $O.Archives.ContainsKey([string]$Row.Path)) { [string]$O.Archives[[string]$Row.Path].Zip } else { '' }); ArchiveBytes = $(if ($O.Archives -and $O.Archives.ContainsKey([string]$Row.Path)) { [long]$O.Archives[[string]$Row.Path].Bytes } else { [long]0 }) }
 }
 
 # Opens each project folder in the user's IDE (config `ide`, default VS Code's `code`), one new window per project
@@ -3978,6 +4213,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         & $afterCleanup (& $Actions.Cleanup $form $sel 'selected' @($ctx.Running))
     }.GetNewClosure()
     $actFree = { & $afterCleanup (& $Actions.Cleanup $form @($Rows) 'discover' @($ctx.Running)) }.GetNewClosure()
+    $actAudit = { & $afterCleanup (& $Actions.Cleanup $form @($Rows) 'audit' @($ctx.Running)) }.GetNewClosure()
     $actHide = {
         $sel = @(& $selRows); if (-not $sel.Count) { return }
         $names = @($sel | ForEach-Object { Split-Path -Leaf ([string]$_.Path) } | Select-Object -Unique)
@@ -4083,6 +4319,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miRoot = $menu.Items.Add('Projects folders...')
     $miHidden = $menu.Items.Add('Hidden folders...')
     $miFree = $menu.Items.Add('Free up space...')
+    $miAudit = $menu.Items.Add('Disk usage audit (size, file count, archive)...')
     $miLog = $menu.Items.Add('Changelog (what changed in each version)')
     $miCost = $menu.Items.Add('Show project cost'); $miCost.CheckOnClick = $false
     $miStatus = $menu.Items.Add('Show Claude status (working / needs you / done)'); $miStatus.CheckOnClick = $false
@@ -4100,6 +4337,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miLog.ToolTipText = 'Open CHANGELOG.md: what changed in each version.'
     $miFree.ToolTipText = 'Find projects that are clean, on a remote and have not been used for a while, check each against its remote, and delete the local copies you choose (you can always clone them again).'
     $miFree.Add_Click({ & $actFree }.GetNewClosure())
+    $miAudit.ToolTipText = 'List every project with its size and file count, say what could be done about each (delete the local copy, or zip it first), and archive the ones you choose. For a home folder with a size or file-count quota; set quotaGB / quotaFiles in config.json to see how much of it the projects use.'
+    $miAudit.Add_Click({ & $actAudit }.GetNewClosure())
     $miHidden.ToolTipText = 'Folders you hid from the list (right-click > Hide from list). Choose which to show again.'
     $miHidden.Add_Click({
         $hidden = @(& $Actions.GetHidden)
@@ -5101,6 +5340,22 @@ $script:CleanupFn = @{
     Confirm = { param($o, $t, $f, $par, $dry) Show-CleanupConfirmDialog $o $t $f ([int]$par) ([bool]$dry) }
     ShowText = { param($o, $title, $text) Show-TextDialog $o ([string]$title) ([string]$text) }
     Running = { @(Get-RunningNames) }
+    Ask = { param($o, $title, $text) [System.Windows.Forms.MessageBox]::Show($o, [string]$text, [string]$title, 'YesNo', 'Question') -eq [System.Windows.Forms.DialogResult]::Yes }
+    Say = { param($o, $title, $text) [void][System.Windows.Forms.MessageBox]::Show($o, [string]$text, [string]$title, 'OK', 'Information') }
+    ArchiveStart = { param($p, $zip, $size, $note) Start-ArchiveJob ([string]$p) ([string]$zip) ([long]$size) ([string]$note) }
+    ArchiveNote = { param($a, $zip)
+        "Archive made by $AppName on $((Get-Date).ToString('yyyy-MM-dd HH:mm')).`r`nOriginal folder: $($a.Path)`r`nRemote: $(if ($a.Remote) { $a.Remote } else { '(none)' })`r`nFiles: $($a.FileCount), size before zipping: $(Format-Bytes $a.SizeBytes)`r`nLinks (junctions/symlinks) inside were not stored.`r`n`r`nTo put it back:`r`n  $(Get-ArchiveRestoreCommand $zip $a.Path)`r`n" }
+    ArchiveFolder = { param($owner, $change)
+        $d = [string]$cfg.archiveFolder   # empty = the default: a zip next to its project (in the folder that holds it)
+        if ($d -and -not (Test-Path -LiteralPath $d)) { $d = '' }
+        if ($change) {
+            $fb = New-Object System.Windows.Forms.FolderBrowserDialog; $fb.Description = 'Choose where all zip files go from now on (remembered as archiveFolder in config.json; clear it to go back to a zip next to each project). Pick a folder outside your home folder (another drive or a share) if the point is to free quota.'; $fb.ShowNewFolderButton = $true
+            if ($d -and (Test-Path -LiteralPath $d)) { $fb.SelectedPath = $d }
+            if ($fb.ShowDialog($owner) -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+            $d = $fb.SelectedPath; $cfg.archiveFolder = $d; Set-ConfigValue 'archiveFolder' $d
+        }
+        $d
+    }
     WebUrl = { param($u) ConvertTo-RemoteWebUrl ([string]$u) }
 }
 
@@ -5122,7 +5377,7 @@ if ($CleanupScan) {
         [pscustomobject]@{
             name = $_.Name; path = $_.Path; verdict = $a.Verdict; summary = $a.Summary
             lastUsed = $(if ($a.LastUsed) { ([datetime]$a.LastUsed).ToString('o') } else { $null }); sizeBytes = $a.SizeBytes; files = $a.FileCount
-            remote = $a.Remote; blockers = @($a.Blockers); warnings = @($a.Warnings); deleteCommand = $a.DeleteCommand; restoreCommand = $a.CloneCommand
+            remote = $a.Remote; archivable = [bool]$a.Archivable; rebuildableBytes = $a.RegenBytes; rebuildableFiles = $a.RegenFiles; blockers = @($a.Blockers); warnings = @($a.Warnings); deleteCommand = $a.DeleteCommand; restoreCommand = $a.CloneCommand
         } })
     ConvertTo-Json -InputObject @($out | Sort-Object lastUsed) -Depth 4
     return
