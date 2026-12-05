@@ -61,7 +61,7 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.17.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '1.18.0'   # bump on every release; the update check compares it with the latest GitHub release tag
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
 try {
@@ -4396,7 +4396,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miCost.Checked = $ctx.CostOn
     $miCost.ToolTipText = "Add a Cost column: each project's estimated Claude Code cost, from Claude Code's local session files (read-only; the picker restarts)."
     $miCost.Add_Click({ if ($Actions -and $Actions.SetCost) { & $Actions.SetCost (-not $ctx.CostOn); & $Update.Restart; $form.Close() } }.GetNewClosure())
-    # Settings > Show Claude status: opt-in, asks first. It only affects Claude sessions launched from here from now on.
+    # Settings > Show Claude status: on by default; turning it on asks first. It only affects Claude sessions launched from here from now on.
     $miStatus.Checked = $ctx.StatusOn
     $miStatus.ToolTipText = "Add a Status column: whether Claude in each open project is working, needs you (a permission, question or plan to approve) or is done. Sessions launched from here load Claude Code hooks from a file in this app's settings folder; your Claude Code settings are not changed (the picker restarts)."
     $miStatus.Add_Click({
