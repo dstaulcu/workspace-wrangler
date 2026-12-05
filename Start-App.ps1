@@ -33,6 +33,7 @@
 .PARAMETER Window     Value for wt's -w (e.g. 0 = most recent existing window): put all tabs in that window. Default: a new window per project.
 .PARAMETER Cascade    Find every open workspace window, restore it if minimized, cascade them on the primary screen and bring them to the front; no UI. The picker's global hotkey (config `hotkey`) does the same.
 .PARAMETER CleanupScan Print the projects the Free up space window would offer for deleting their local copy (idle, clean, on a remote), each checked against its remote, as JSON and exit. Read-only: it deletes nothing. -Filter or -Project assess those projects whatever their age.
+.PARAMETER RemoteScan Print, per project with a GitHub remote, the open pull requests and issues and which need you (review requested, your PR with problems, issue assigned to you), as JSON and exit. Needs the GitHub CLI (gh); read-only.
 .PARAMETER CheckUpdate Check GitHub for a newer release, print the result as JSON and exit (no UI).
 .PARAMETER Restarted  Internal: set when the picker restarts itself (after an update or a settings change), so the new one waits for the old one to exit instead of raising it.
 .PARAMETER DryRun     Print the wt arguments instead of launching.
@@ -56,6 +57,7 @@ param(
     [switch]$Cascade,
     [switch]$CheckUpdate,
     [switch]$CleanupScan,
+    [switch]$RemoteScan,
     [switch]$Restarted,
     [switch]$DryRun
 )
@@ -90,7 +92,7 @@ if ($ConfigOverride) { $ConfigDir = $env:WORKSPACE_APP_CONFIG }
 # broken); -DryRun and the command-line switches just read the old folder in place. Runs when the new folder has none of our files yet.
 $hasOwn = @('config.json', 'state.json', 'presets.json', 'layouts.json' | Where-Object { Test-Path -LiteralPath (Join-Path $ConfigDir $_) }).Count -gt 0
 if (-not $hasOwn -and -not $ConfigOverride) {
-    $readOnlyRun = $DryRun -or $List -or $CleanupScan -or $All -or $CheckUpdate -or $Cascade -or [bool]$Focus -or ($Project.Count -gt 0)
+    $readOnlyRun = $DryRun -or $List -or $CleanupScan -or $RemoteScan -or $All -or $CheckUpdate -or $Cascade -or [bool]$Focus -or ($Project.Count -gt 0)
     foreach ($legacyName in 'workspace_wrangler', 'workspace_picker') {
         $legacyDir = Join-Path $env:USERPROFILE (Join-Path '.config' $legacyName)
         if (-not (Test-Path -LiteralPath $legacyDir)) { continue }
@@ -1379,6 +1381,119 @@ function Show-CleanupConfirmDialog($OwnerForm, $Targets, [hashtable]$Fn, [int]$P
 # and deletes the ones you confirm, in parallel and in the background. $Opts: Mode (discover | selected), Days, Parallel, Open, Parents, Folders, AppPaths,
 # RefIndex, DryRun. $Fn: scriptblocks into the script (Candidate, Args, StartAnalysis, Receive, Stop, Delete, Log, Preview, Confirm, ShowText).
 # Returns @{ Deleted = paths; Freed = bytes }.
+# Settings > Remote audit...: one row per project with a GitHub remote, what is open there and what needs you. $Fn: Start / Receive / Stop
+# (Start-RemoteAudit and friends), WebUrl (ConvertTo-RemoteWebUrl), Open (open a URL), Available (is gh installed). Read-only; nothing runs until it opens.
+function Show-RemoteAuditDialog($OwnerForm, $Rows, [hashtable]$Fn) {
+    $themed = [bool]('WoTheme' -as [type])
+    $st = @{ Task = $null; Total = 0; Got = 0; Items = @{}; NoRemote = 0 }
+    $dlg = New-ThemedForm
+    $dlg.Text = 'Remote audit: pull requests and issues waiting on your remotes'
+    $dlg.ClientSize = New-Object System.Drawing.Size(1000, 620); $dlg.MinimumSize = New-Object System.Drawing.Size(760, 480); $dlg.StartPosition = 'CenterParent'; $dlg.ShowInTaskbar = $false; $dlg.MinimizeBox = $false
+
+    $intro = New-Object System.Windows.Forms.Label; $intro.AutoSize = $false; $intro.UseMnemonic = $false; $intro.Location = New-Object System.Drawing.Point(12, 10); $intro.Size = New-Object System.Drawing.Size(976, 38); $intro.Anchor = 'Top,Left,Right'
+    $intro.Text = 'Asks GitHub (through the gh command, read-only) what is open on each project''s remote. Needs attention = a review is requested of you, one of your pull requests has changes requested, conflicts or failing checks, or an issue is assigned to you. Select a project to see its items; double-click an item to open it.'
+    $lv = New-Object System.Windows.Forms.ListView; $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.GridLines = $true; $lv.HideSelection = $false; $lv.MultiSelect = $false
+    $lv.Location = New-Object System.Drawing.Point(12, 52); $lv.Size = New-Object System.Drawing.Size(976, 270); $lv.Anchor = 'Top,Left,Right'
+    foreach ($c in @(@('Project', 160), @('Repository', 190), @('Verdict', 105), @('Review asked', 85), @('My PRs to fix', 90), @('Issues for me', 85), @('Open PRs', 65), @('Open issues', 75), @('Oldest (days)', 80), @('Local', 130))) { [void]$lv.Columns.Add($c[0], $c[1]) }
+    foreach ($i in 3..8) { $lv.Columns[$i].TextAlign = 'Right' }
+    $sum = New-Object System.Windows.Forms.Label; $sum.AutoSize = $false; $sum.AutoEllipsis = $true; $sum.UseMnemonic = $false; $sum.Location = New-Object System.Drawing.Point(12, 328); $sum.Size = New-Object System.Drawing.Size(976, 20); $sum.Anchor = 'Top,Left,Right'
+    $sum.ForeColor = [System.Drawing.SystemColors]::GrayText
+    $det = New-Object System.Windows.Forms.ListView; $det.View = 'Details'; $det.FullRowSelect = $true; $det.GridLines = $true; $det.HideSelection = $false; $det.MultiSelect = $false
+    $det.Location = New-Object System.Drawing.Point(12, 352); $det.Size = New-Object System.Drawing.Size(976, 218); $det.Anchor = 'Top,Bottom,Left,Right'
+    foreach ($c in @(@('Kind', 55), @('#', 55), @('Title', 560), @('Why it needs you', 230), @('Idle (days)', 70))) { [void]$det.Columns.Add($c[0], $c[1]) }
+    $det.Columns[1].TextAlign = 'Right'; $det.Columns[4].TextAlign = 'Right'
+    $mk = { param($t, $x, $w, $anchor) $b = New-Object System.Windows.Forms.Button; $b.Text = $t; $b.Size = New-Object System.Drawing.Size($w, 28); $b.Location = New-Object System.Drawing.Point($x, 580); $b.Anchor = $anchor; $b }
+    $bAgain = & $mk 'Check again' 12 110 'Bottom,Left'
+    $bRepo = & $mk 'Open repository' 128 130 'Bottom,Left'
+    $bItem = & $mk 'Open item' 264 100 'Bottom,Left'
+    $bClose = & $mk 'Close' 906 82 'Bottom,Right'
+    $bClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $dlg.CancelButton = $bClose
+    $dlg.Controls.AddRange(@($intro, $lv, $sum, $det, $bAgain, $bRepo, $bItem, $bClose))
+
+    $localText = { param($r) $p = @(); if ($r.Dirty -eq $true) { $p += 'uncommitted' }; if ($r.Ahead -gt 0) { $p += "$($r.Ahead) unpushed" }; $p -join ', ' }
+
+    $setRow = {
+        param($item, $res)
+        $cap = $(if ($res.Capped) { '+' } else { '' })
+        $v = [string]$res.Verdict
+        $item.SubItems[1].Text = [string]$res.Repo; $item.SubItems[2].Text = $v
+        if ($res.Status -eq 'ok') {
+            $item.SubItems[3].Text = [string]$res.ReviewRequested; $item.SubItems[4].Text = [string]$res.MyPRsToFix; $item.SubItems[5].Text = [string]$res.AssignedIssues
+            $item.SubItems[6].Text = [string]$res.OpenPRs + $cap; $item.SubItems[7].Text = [string]$res.OpenIssues + $cap
+            $item.SubItems[8].Text = $(if ($null -ne $res.OldestDays) { [string]$res.OldestDays } else { '' })
+        } else { foreach ($k in 3..8) { $item.SubItems[$k].Text = '' }; $item.SubItems[1].Text = $(if ($res.Repo) { [string]$res.Repo } else { '' }) }
+        $item.ToolTipText = $(if ($res.Error) { [string]$res.Error } else { '' })
+        $item.Tag = @{ Res = $res; Verdict = $v; Path = [string]$item.Name }
+        $col = $null
+        if ($themed) { if ($v -eq 'Needs attention') { $col = [WoTheme]::Warn } elseif ($v -eq 'Cannot read') { $col = [WoTheme]::Error } elseif ($v -in 'Quiet', 'Not on GitHub') { $col = [WoTheme]::Hint } }
+        elseif ($v -eq 'Needs attention') { $col = [System.Drawing.Color]::DarkOrange } elseif ($v -eq 'Cannot read') { $col = [System.Drawing.Color]::Firebrick } elseif ($v -in 'Quiet', 'Not on GitHub') { $col = [System.Drawing.SystemColors]::GrayText }
+        if ($col) { $item.ForeColor = $col }
+        if ($v -eq 'Needs attention') { $item.Font = New-Object System.Drawing.Font($lv.Font, [System.Drawing.FontStyle]::Bold) }
+    }.GetNewClosure()
+    $showItems = {
+        $det.Items.Clear()
+        if ($lv.SelectedItems.Count -eq 0) { return }
+        $tg = $lv.SelectedItems[0].Tag; if (-not $tg) { return }
+        if ($tg.Res.Error -and $tg.Res.Status -ne 'ok') { $x = New-Object System.Windows.Forms.ListViewItem(''); [void]$x.SubItems.Add(''); [void]$x.SubItems.Add([string]$tg.Res.Error); [void]$x.SubItems.Add(''); [void]$x.SubItems.Add(''); [void]$det.Items.Add($x); return }
+        foreach ($it in @($tg.Res.Items)) {
+            $x = New-Object System.Windows.Forms.ListViewItem([string]$it.Kind); [void]$x.SubItems.Add([string]$it.Number); [void]$x.SubItems.Add([string]$it.Title); [void]$x.SubItems.Add([string]$it.Why)
+            [void]$x.SubItems.Add($(if ($null -ne $it.Days) { [string]$it.Days } else { '' })); $x.Tag = [string]$it.Url
+            if ($it.Attention -and $themed) { $x.ForeColor = [WoTheme]::Warn }
+            [void]$det.Items.Add($x)
+        }
+    }.GetNewClosure()
+    $summarize = {
+        $n = 0; $r = 0; $f = 0; $a = 0; $bad = 0
+        foreach ($it in $lv.Items) { $tg = $it.Tag; if (-not $tg) { continue }; if ($tg.Verdict -eq 'Needs attention') { $n++ }; if ($tg.Verdict -eq 'Cannot read') { $bad++ }; if ($tg.Res.Status -eq 'ok') { $r += $tg.Res.ReviewRequested; $f += $tg.Res.MyPRsToFix; $a += $tg.Res.AssignedIssues } }
+        $s = "$n of $($st.Total) project(s) need attention: $r review(s) requested of you, $f of your pull request(s) to fix, $a issue(s) assigned to you."
+        if ($bad) { $s += " $bad could not be read (hover the row)." }
+        if ($st.NoRemote) { $s += " $($st.NoRemote) project(s) without a remote are not listed." }
+        $s
+    }.GetNewClosure()
+    $timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 300
+    $begin = {
+        $timer.Stop(); if ($st.Task) { & $Fn.Stop $st.Task; $st.Task = $null }
+        $lv.Items.Clear(); $det.Items.Clear(); $st.Got = 0
+        $rem = @($Rows | Where-Object { $_.RemoteUrl }); $st.Total = $rem.Count; $st.NoRemote = @($Rows).Count - $rem.Count
+        if (-not $Fn.Available) { $sum.Text = 'The GitHub CLI (gh) was not found. Install it from https://cli.github.com and run ''gh auth login'', then Check again.'; return }
+        if (-not $rem.Count) { $sum.Text = 'None of the projects has a remote.'; return }
+        foreach ($r in $rem) {
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$r.Name); $it.Name = [string]$r.Path
+            foreach ($k in 1..9) { [void]$it.SubItems.Add('') }
+            $it.SubItems[2].Text = 'Checking...'; $it.SubItems[9].Text = (& $localText $r); $it.ForeColor = [System.Drawing.SystemColors]::GrayText
+            [void]$lv.Items.Add($it)
+        }
+        $st.Task = & $Fn.Start @($rem | ForEach-Object { @{ Key = [string]$_.Path; RemoteUrl = [string]$_.RemoteUrl } })
+        $sum.Text = "Checking $($st.Total) remote(s)..."; $bAgain.Enabled = $false; $timer.Start()
+    }.GetNewClosure()
+    $timer.Add_Tick({
+        if (-not $st.Task) { $timer.Stop(); return }
+        foreach ($g in @(& $Fn.Receive $st.Task)) {
+            $st.Got++; $it = $lv.Items[[string]$g.Key]
+            if ($it) { $it.Font = $lv.Font; & $setRow $it $g.Result }
+        }
+        if ($st.Task.AllDone) {
+            $timer.Stop(); $st.Task = $null; $bAgain.Enabled = $true
+            $lv.BeginUpdate()
+            $order = @($lv.Items | ForEach-Object { $_ } | Sort-Object @{ Expression = { switch ($_.Tag.Verdict) { 'Needs attention' { 0 } 'Open items' { 1 } 'Quiet' { 2 } 'Not on GitHub' { 3 } default { 4 } } } }, @{ Expression = { $_.Text } })
+            $lv.Items.Clear(); foreach ($x in $order) { [void]$lv.Items.Add($x) }
+            $lv.EndUpdate()
+            if ($lv.Items.Count) { $lv.Items[0].Selected = $true }
+            $sum.Text = & $summarize
+        } else { $sum.Text = "Checked $($st.Got) of $($st.Total)..." }
+    }.GetNewClosure())
+    $lv.Add_SelectedIndexChanged($showItems)
+    $openUrl = { param($u) if ($u) { & $Fn.Open ([string]$u) } }.GetNewClosure()
+    $det.Add_DoubleClick({ if ($det.SelectedItems.Count) { & $openUrl $det.SelectedItems[0].Tag } }.GetNewClosure())
+    $bItem.Add_Click({ if ($det.SelectedItems.Count) { & $openUrl $det.SelectedItems[0].Tag } }.GetNewClosure())
+    $repoPage = { if ($lv.SelectedItems.Count) { $r = @($Rows | Where-Object { [string]$_.Path -eq [string]$lv.SelectedItems[0].Name })[0]; if ($r) { & $openUrl (& $Fn.WebUrl ([string]$r.RemoteUrl)) } } }.GetNewClosure()
+    $lv.Add_DoubleClick($repoPage); $bRepo.Add_Click($repoPage)
+    $bAgain.Add_Click({ & $begin }.GetNewClosure())
+    $dlg.Add_FormClosing({ $timer.Stop(); if ($st.Task) { & $Fn.Stop $st.Task; $st.Task = $null } }.GetNewClosure())
+    $dlg.Add_Shown({ & $begin }.GetNewClosure())
+    [void]$dlg.ShowDialog($OwnerForm); $timer.Dispose(); $dlg.Dispose()
+}
+
 function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn) {
     $ctx = @{
         Results = @{}; Rows = @(); Task = $null; Deleted = New-Object System.Collections.ArrayList; Freed = [long]0
@@ -2482,6 +2597,122 @@ function Stop-CleanupAnalysis($Task) {
     # Asynchronous, so closing the window never waits for a git call that is still running (they stop on their own within their timeout).
     foreach ($j in @($Task.Jobs)) { if (-not $j.Done) { try { [void]$j.PS.BeginStop($null, $null) } catch { } } }
     if ($Task.Pool) { try { [void]$Task.Pool.BeginClose($null, $null) } catch { }; $Task.Pool = $null }
+}
+
+# ---------------------------------------------------------------- remote audit (Settings > Remote audit...)
+# What is waiting on each project's GitHub remote: open pull requests and issues, and which of them need YOU (a review was requested of you,
+# your own pull request has changes requested, conflicts or failing checks, an issue is assigned to you). Read-only: it only runs `gh ... list`.
+# Runs on demand (the window, -RemoteScan), never at startup. Runs on a runspace pool, so every function it calls must be in $fns of Start-RemoteAudit.
+function Get-RemoteAuditInfo([string]$RemoteUrl, [string]$Me) {
+    $o = [pscustomobject]@{ Status = 'ok'; Error = ''; Repo = ''; Host = ''; OpenPRs = 0; OpenIssues = 0; Capped = $false; ReviewRequested = 0; MyPRsToFix = 0; AssignedIssues = 0; OldestDays = $null; Items = @() }
+    $web = ConvertTo-RemoteWebUrl $RemoteUrl
+    $m = $null; if ($web) { $m = [regex]::Match($web, '^https://([^/]+)/([^/]+)/([^/]+)$') }
+    if (-not $m -or -not $m.Success -or $m.Groups[1].Value -match 'gitlab|azure|visualstudio|bitbucket') {
+        $o.Status = 'other'; $o.Error = 'Not a GitHub remote (only GitHub is checked).'; return $o
+    }
+    $h = $m.Groups[1].Value; $repo = $m.Groups[2].Value + '/' + $m.Groups[3].Value; $o.Repo = $repo; $o.Host = $h
+    $target = $(if ($h -ieq 'github.com') { $repo } else { "$h/$repo" })
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { $o.Status = 'error'; $o.Error = 'The GitHub CLI (gh) is not installed.'; return $o }
+    $env:GH_PROMPT_DISABLED = '1'; $env:NO_COLOR = '1'
+    $age = { param($v) $d = $null; if ($v -is [datetime]) { $d = $v.ToUniversalTime() } elseif ($v) { try { $d = [datetime]::Parse([string]$v, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal) } catch { } }; if ($d) { [int][Math]::Max(0, [Math]::Floor(([datetime]::UtcNow - $d).TotalDays)) } else { $null } }
+    $run = {
+        param($kind, $fields)
+        $out = @(& gh $kind list -R $target --state open --limit 100 --json $fields 2>&1)
+        if ($LASTEXITCODE -ne 0) { return @{ Error = ((@($out | ForEach-Object { [string]$_ }) -join ' ').Trim()) } }
+        $txt = (@($out | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ }) -join "`n").Trim()
+        $j = $null; if ($txt) { $j = ConvertFrom-Json $txt }
+        @{ Data = @($j) }
+    }
+    $items = @(); $days = @()
+    $r = & $run 'pr' 'number,title,author,reviewRequests,isDraft,mergeable,reviewDecision,statusCheckRollup,updatedAt,url'
+    if ($r.Error) { $o.Status = 'error'; $o.Error = $r.Error; return $o }
+    $prs = @($r.Data | Where-Object { $_ })
+    $o.OpenPRs = $prs.Count; if ($prs.Count -ge 100) { $o.Capped = $true }
+    foreach ($p in $prs) {
+        $mine = [bool]($Me -and $p.author -and ([string]$p.author.login -ieq $Me))
+        $asked = [bool]($Me -and @($p.reviewRequests | Where-Object { $_ -and ([string]$_.login -ieq $Me) }).Count)
+        $why = @(); $attn = $false
+        if ($asked) { $why += 'review requested of you'; $attn = $true; $o.ReviewRequested++ }
+        if ($mine) {
+            $fix = @()
+            if ([string]$p.reviewDecision -eq 'CHANGES_REQUESTED') { $fix += 'changes requested' }
+            if ([string]$p.mergeable -eq 'CONFLICTING') { $fix += 'merge conflicts' }
+            if (@($p.statusCheckRollup | Where-Object { $_ -and (([string]$_.conclusion -in 'FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE') -or ([string]$_.state -in 'FAILURE', 'ERROR')) }).Count) { $fix += 'checks failing' }
+            if ($fix.Count) { $why += ('yours: ' + ($fix -join ', ')); $attn = $true; $o.MyPRsToFix++ }
+            elseif ([string]$p.reviewDecision -eq 'APPROVED') { $why += 'yours: approved' }
+            else { $why += 'yours' }
+        }
+        if ($p.isDraft) { $why += 'draft' }
+        $d = & $age $p.updatedAt; if ($null -ne $d) { $days += $d }
+        $items += [pscustomobject]@{ Kind = 'PR'; Number = [int]$p.number; Title = [string]$p.title; Why = ($why -join '; '); Attention = $attn; Days = $d; Url = [string]$p.url }
+    }
+    $r = & $run 'issue' 'number,title,author,assignees,updatedAt,url'
+    if ($r.Error) { if ($r.Error -notmatch 'disabled issues') { $o.Error = 'Issues: ' + $r.Error } }
+    else {
+        $iss = @($r.Data | Where-Object { $_ })
+        $o.OpenIssues = $iss.Count; if ($iss.Count -ge 100) { $o.Capped = $true }
+        foreach ($i in $iss) {
+            $asg = [bool]($Me -and @($i.assignees | Where-Object { $_ -and ([string]$_.login -ieq $Me) }).Count)
+            if ($asg) { $o.AssignedIssues++ }
+            $d = & $age $i.updatedAt; if ($null -ne $d) { $days += $d }
+            $items += [pscustomobject]@{ Kind = 'Issue'; Number = [int]$i.number; Title = [string]$i.title; Why = $(if ($asg) { 'assigned to you' } else { '' }); Attention = $asg; Days = $d; Url = [string]$i.url }
+        }
+    }
+    if ($days.Count) { $o.OldestDays = [int](($days | Measure-Object -Maximum).Maximum) }
+    $o.Items = @($items | Sort-Object @{ Expression = { -not $_.Attention } }, Kind, @{ Expression = { -[int]$_.Number } })
+    $o
+}
+function Get-GitHubMe { $env:GH_PROMPT_DISABLED = '1'; try { $m = [string](& gh api user --jq .login 2>$null); if ($LASTEXITCODE -eq 0) { return $m.Trim() } } catch { }; '' }
+
+# Items are @{ Key; RemoteUrl }. Asks gh who you are once, then checks every remote on a small pool; poll Receive-RemoteAudit from a timer.
+function Start-RemoteAudit($Items, [int]$PoolSize = 4) {
+    $fns = 'ConvertTo-RemoteWebUrl', 'Get-RemoteAuditInfo', 'Get-GitHubMe'
+    $defs = ($fns | ForEach-Object { "function $_ {`n" + (Get-Item "function:$_").ScriptBlock.ToString() + "`n}" }) -join "`n"
+    $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Max(1, $PoolSize)); $pool.Open()
+    $meCode = [scriptblock]::Create($defs + "`n" + 'Get-GitHubMe')
+    $mePs = [powershell]::Create(); $mePs.RunspacePool = $pool; [void]$mePs.AddScript($meCode.ToString())
+    @{ Pool = $pool; Defs = $defs; Queue = @($Items); Jobs = @(); MePS = $mePs; MeHandle = $mePs.BeginInvoke(); Me = ''; Clock = [System.Diagnostics.Stopwatch]::StartNew(); AllDone = $false }
+}
+# Finished checks since the last call: @{ Key; Result }. $Task.AllDone is set when every one has finished (the pool is then released).
+function Receive-RemoteAudit($Task) {
+    if ($Task.MePS -and ($Task.MeHandle.IsCompleted -or $Task.Clock.Elapsed.TotalSeconds -gt 25)) {
+        if ($Task.MeHandle.IsCompleted) { try { $Task.Me = [string](@($Task.MePS.EndInvoke($Task.MeHandle))[0]) } catch { $Task.Me = '' } }
+        try { $Task.MePS.Dispose() } catch { }; $Task.MePS = $null
+        $body = [scriptblock]::Create('param($u, $me)' + "`n" + $Task.Defs + "`n" + 'Get-RemoteAuditInfo $u $me')
+        foreach ($it in @($Task.Queue)) {
+            $ps = [powershell]::Create(); $ps.RunspacePool = $Task.Pool
+            [void]$ps.AddScript($body.ToString()).AddArgument([string]$it.RemoteUrl).AddArgument([string]$Task.Me)
+            $Task.Jobs += [pscustomobject]@{ Key = [string]$it.Key; PS = $ps; Handle = $ps.BeginInvoke(); Done = $false }
+        }
+        $Task.Queue = @()
+    }
+    $out = @()
+    foreach ($j in @($Task.Jobs)) {
+        if ($j.Done -or -not $j.Handle.IsCompleted) { continue }
+        $j.Done = $true; $r = $null
+        try { $r = @($j.PS.EndInvoke($j.Handle) | Where-Object { $_ -and $_.PSObject.Properties['OpenPRs'] } | Select-Object -Last 1)[0] } catch { $r = $null }
+        if (-not $r) { $r = [pscustomobject]@{ Status = 'error'; Error = 'The check did not finish.'; Repo = ''; Host = ''; OpenPRs = 0; OpenIssues = 0; Capped = $false; ReviewRequested = 0; MyPRsToFix = 0; AssignedIssues = 0; OldestDays = $null; Items = @() } }
+        try { $j.PS.Dispose() } catch { }
+        Add-Member -InputObject $r -NotePropertyName Verdict -NotePropertyValue (Get-RemoteAuditVerdict $r) -Force
+        $out += [pscustomobject]@{ Key = $j.Key; Result = $r }
+    }
+    $Task.AllDone = (-not $Task.MePS) -and (-not @($Task.Jobs | Where-Object { -not $_.Done }).Count)
+    if ($Task.AllDone -and $Task.Pool) { try { $Task.Pool.Close(); $Task.Pool.Dispose() } catch { }; $Task.Pool = $null }
+    $out
+}
+function Stop-RemoteAudit($Task) {
+    if (-not $Task) { return }
+    foreach ($j in @($Task.Jobs)) { if (-not $j.Done) { try { [void]$j.PS.BeginStop($null, $null) } catch { } } }
+    if ($Task.MePS) { try { [void]$Task.MePS.BeginStop($null, $null) } catch { } }
+    if ($Task.Pool) { try { [void]$Task.Pool.BeginClose($null, $null) } catch { }; $Task.Pool = $null }
+}
+# One word per project for the audit list and -RemoteScan.
+function Get-RemoteAuditVerdict($R) {
+    if ($R.Status -eq 'other') { return 'Not on GitHub' }
+    if ($R.Status -eq 'error') { return 'Cannot read' }
+    if ($R.ReviewRequested -gt 0 -or $R.MyPRsToFix -gt 0 -or $R.AssignedIssues -gt 0) { return 'Needs attention' }
+    if ($R.OpenPRs -gt 0 -or $R.OpenIssues -gt 0) { return 'Open items' }
+    'Quiet'
 }
 
 # Starts the deletion in its own process (so nothing in the picker waits for it). Returns @{ Proc; Err }. Only call it for a folder whose
@@ -4239,6 +4470,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     }.GetNewClosure()
     $actFree = { & $afterCleanup (& $Actions.Cleanup $form @($Rows) 'discover' @($ctx.Running)) }.GetNewClosure()
     $actAudit = { & $afterCleanup (& $Actions.Cleanup $form @($Rows) 'audit' @($ctx.Running)) }.GetNewClosure()
+    $actRemote = { [void](& $Actions.RemoteAudit $form @($Rows)) }.GetNewClosure()
     $actHide = {
         $sel = @(& $selRows); if (-not $sel.Count) { return }
         $names = @($sel | ForEach-Object { Split-Path -Leaf ([string]$_.Path) } | Select-Object -Unique)
@@ -4345,6 +4577,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miHidden = $menu.Items.Add('Hidden folders...')
     $miFree = $menu.Items.Add('Free up space...')
     $miAudit = $menu.Items.Add('Disk usage audit (size, file count, archive)...')
+    $miRemote = $menu.Items.Add('Remote audit (open pull requests and issues)...')
     $miLog = $menu.Items.Add('Changelog (what changed in each version)')
     $miCost = $menu.Items.Add('Show project cost'); $miCost.CheckOnClick = $false
     $miStatus = $menu.Items.Add('Show Claude status (working / needs you / done)'); $miStatus.CheckOnClick = $false
@@ -4364,6 +4597,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miFree.Add_Click({ & $actFree }.GetNewClosure())
     $miAudit.ToolTipText = 'List every project with its size and file count, say what could be done about each (delete the local copy, or zip it first), and archive the ones you choose. For a home folder with a size or file-count quota; set quotaGB / quotaFiles in config.json to see how much of it the projects use.'
     $miAudit.Add_Click({ & $actAudit }.GetNewClosure())
+    $miRemote.ToolTipText = 'Ask GitHub (through the gh command, read-only) what is open on each project''s remote and which pull requests and issues need you: reviews requested of you, your own pull requests with problems, issues assigned to you. Runs only when you open it.'
+    $miRemote.Add_Click({ & $actRemote }.GetNewClosure())
     $miHidden.ToolTipText = 'Folders you hid from the list (right-click > Hide from list). Choose which to show again.'
     $miHidden.Add_Click({
         $hidden = @(& $Actions.GetHidden)
@@ -5184,14 +5419,14 @@ function Show-RootDialog([scriptblock]$Scan, [string]$Message, [string[]]$Curren
 # Give the picker its own taskbar identity (AppUserModelID) so its taskbar button shows the app icon instead of the PowerShell one, and a shortcut
 # pinned to the taskbar (Install-Shortcut.ps1 -StartMenu, then right-click > Pin to taskbar) owns the running window. Install-Shortcut.ps1 stamps the
 # same id on its shortcuts: keep the formula in both files in step.
-if ($Picker -eq 'Forms' -and -not ($List -or $CleanupScan -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $DryRun -or $Project.Count)) {
+if ($Picker -eq 'Forms' -and -not ($List -or $CleanupScan -or $RemoteScan -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $DryRun -or $Project.Count)) {
     try { Initialize-WinApi; [void][WoWin]::SetCurrentProcessExplicitAppUserModelID(($AppName -replace '[^A-Za-z0-9]', '') + '.Picker') } catch { Write-AppLog "Could not set the taskbar identity: $_" }
 }
 
 # ---------------------------------------------------------------- one picker at a time
 # Starting the picker (desktop or taskbar shortcut) while one is already open raises that one instead of opening a second, so a picker lost behind other
 # windows is found again. Only a plain launch counts: command-line switches (-Project, -Filter, -Root ...) and other settings folders (WORKSPACE_APP_CONFIG) are separate.
-if ($Picker -eq 'Forms' -and -not ($List -or $CleanupScan -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $DryRun -or $Project.Count) -and
+if ($Picker -eq 'Forms' -and -not ($List -or $CleanupScan -or $RemoteScan -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $DryRun -or $Project.Count) -and
     -not ($PSBoundParameters.ContainsKey('Root') -or $PSBoundParameters.ContainsKey('Top') -or $PSBoundParameters.ContainsKey('Filter') -or $PSBoundParameters.ContainsKey('Ignore') -or $PSBoundParameters.ContainsKey('Window'))) {
     try {
         $sha = [System.Security.Cryptography.SHA1]::Create()
@@ -5223,7 +5458,7 @@ if ($Picker -eq 'Forms' -and -not ($List -or $CleanupScan -or $All -or $Cascade 
 
 # ---------------------------------------------------------------- discover
 # First run (or moved/empty project folders): ask where the projects are instead of failing silently. Picker only; the command-line switches never prompt.
-if (-not $PSBoundParameters.ContainsKey('Root') -and $Picker -eq 'Forms' -and -not ($List -or $CleanupScan -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $Project.Count)) {
+if (-not $PSBoundParameters.ContainsKey('Root') -and $Picker -eq 'Forms' -and -not ($List -or $CleanupScan -or $RemoteScan -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $Project.Count)) {
     $why = ''
     if ($firstRun) { $why = "Welcome! Before the first launch, tell $AppName where your projects live." }
     $okRoots = @($Roots | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
@@ -5316,7 +5551,7 @@ if ($Project.Count -gt 0 -and -not $List -and -not $CleanupScan) {
 $script:CostOn = ($cfg.showCost -eq $true)
 $script:CostLedger = $null; $script:Prices = $null
 if ($script:CostOn) { $script:CostLedger = Read-CostLedger; $script:Prices = Get-ModelPrices }
-$needGit = [bool]$cfg.gitInfo -and ($List -or $CleanupScan -or ($Picker -eq 'Forms' -and -not $All))
+$needGit = [bool]$cfg.gitInfo -and ($List -or $CleanupScan -or $RemoteScan -or ($Picker -eq 'Forms' -and -not $All))
 # -List has no window to refresh in the background, so scan session files for cost right here (picker starts use the ledger, then refresh in the background).
 if ($script:CostOn -and $List) {
     $known = @{}; foreach ($e in $script:CostLedger.files.GetEnumerator()) { $known[$e.Key] = [string]$e.Value.sig }
@@ -5353,6 +5588,14 @@ if ($List) {
 }
 
 # Scriptblocks the cleanup window calls (it runs in closures, which cannot see the script's functions).
+$script:RemoteFn = @{
+    Available = [bool](Get-Command gh -ErrorAction SilentlyContinue)
+    Start = { param($items) Start-RemoteAudit @($items) }
+    Receive = { param($t) Receive-RemoteAudit $t }
+    Stop = { param($t) Stop-RemoteAudit $t }
+    WebUrl = { param($u) ConvertTo-RemoteWebUrl ([string]$u) }
+    Open = { param($u) if ([string]$u -match '^https://') { Start-Process ([string]$u) } }
+}
 $script:CleanupFn = @{
     Candidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }
     Args = { param($r, $o) New-CleanupArgs $r $o }
@@ -5408,6 +5651,27 @@ if ($CleanupScan) {
     return
 }
 
+# -RemoteScan: what the Remote audit window would show, as JSON, without a window. Read-only: it runs `gh pr list` / `gh issue list` for each GitHub remote.
+if ($RemoteScan) {
+    $pick = @($rows | Where-Object { $_.RemoteUrl })
+    $task = Start-RemoteAudit @($pick | ForEach-Object { @{ Key = [string]$_.Path; RemoteUrl = [string]$_.RemoteUrl } }) 4
+    $done = @{}
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not $task.AllDone -and $clock.Elapsed.TotalMinutes -lt 10) { foreach ($g in @(Receive-RemoteAudit $task)) { $done[$g.Key] = $g.Result }; Start-Sleep -Milliseconds 150 }
+    foreach ($g in @(Receive-RemoteAudit $task)) { $done[$g.Key] = $g.Result }
+    Stop-RemoteAudit $task
+    $out = @($pick | ForEach-Object {
+        $a = $done[[string]$_.Path]; if (-not $a) { return }
+        [pscustomobject]@{
+            name = $_.Name; path = $_.Path; repo = $a.Repo; verdict = (Get-RemoteAuditVerdict $a); error = $a.Error
+            openPRs = $a.OpenPRs; openIssues = $a.OpenIssues; reviewRequested = $a.ReviewRequested; myPRsToFix = $a.MyPRsToFix; assignedIssues = $a.AssignedIssues
+            oldestDays = $a.OldestDays; unpushed = $_.Ahead; dirty = $_.Dirty
+            items = @($a.Items | Where-Object { $_.Attention } | ForEach-Object { [pscustomobject]@{ kind = $_.Kind; number = $_.Number; title = $_.Title; why = $_.Why; url = $_.Url } })
+        } })
+    ConvertTo-Json -InputObject @($out | Sort-Object @{ Expression = { switch ($_.verdict) { 'Needs attention' { 0 } 'Open items' { 1 } 'Quiet' { 2 } default { 3 } } } }, name) -Depth 5
+    return
+}
+
 if ($All) {
     $n = 15; if ($Top -gt 0) { $n = $Top }
     Invoke-Launch @($rows | Select-Object -First $n) ([bool]$Fresh) $false
@@ -5432,7 +5696,7 @@ if ($All) {
     $onArrange = { param($style, $ignoreSaved) Invoke-ArrangeOpen ([string]$style) ([bool]$ignoreSaved) }
     $onGitOp = { param($op, $row, $form, $preset) try { Invoke-PickerGitOp ([string]$op) $row $form ([string]$preset) } catch { Write-AppLog "git $op crashed: $_ $($_.ScriptStackTrace)"; throw } }
     $onCascade = { param($self) Invoke-CascadeFront ([int64]$self) }
-    $actions = @{ Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; HistoryAsk = (-not $state.historyAsked -and -not $DryRun); HistoryNeeded = { $h = Get-ClaudeDataHealth; ($null -eq $h.Retention -or $h.Retention -lt 90) }; HistoryDone = { param($answer) $state.historyAsked = ((Get-Date).ToString('o') + ' ' + [string]$answer); Save-State }; SetRetention = { Set-ClaudeRetention 90 }; SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p }; [bool]$p.Count } }
+    $actions = @{ RemoteAudit = { param($owner, $pick) Show-RemoteAuditDialog $owner $pick $script:RemoteFn }; Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; HistoryAsk = (-not $state.historyAsked -and -not $DryRun); HistoryNeeded = { $h = Get-ClaudeDataHealth; ($null -eq $h.Retention -or $h.Retention -lt 90) }; HistoryDone = { param($answer) $state.historyAsked = ((Get-Date).ToString('o') + ' ' + [string]$answer); Save-State }; SetRetention = { Set-ClaudeRetention 90 }; SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p }; [bool]$p.Count } }
     $onIde = { param($paths) Invoke-OpenIde ([string[]]$paths) }
     # Refresh support: rescan the project folders (new/removed projects), then start Get-ProjectFacts for every project in a background
     # runspace and apply the finished result to the rows in place.
