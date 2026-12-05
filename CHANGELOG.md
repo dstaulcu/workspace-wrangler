@@ -4,6 +4,11 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.19.0 - 2026-12-05
+
+### Added
+- **Remote audit: what is waiting on your projects' remotes.** **Settings > Remote audit...** asks GitHub (read-only, through the `gh` CLI, only when you open it) for the open pull requests and issues of every project's remote and lists the projects that need you first: reviews requested of you, your own pull requests with changes requested, merge conflicts or failing checks, and issues assigned to you, plus open counts, the oldest item's age and the local uncommitted/unpushed state. Select a project to see its items; double-click one to open it. GitHub remotes only. `-RemoteScan` prints the same as JSON.
+
 ## 1.18.0 - 2026-12-05
 
 ### Added

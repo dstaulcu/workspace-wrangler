@@ -128,6 +128,18 @@ A home folder with a size or file-count quota? **Settings > Disk usage audit...*
 
 The detail pane lists the folders a build can recreate inside each project (`node_modules`, `.venv`, `target`, ...) with their size and file count, since those are the cheapest thing to remove. Set `quotaGB` / `quotaFiles` in `config.json` to see how much of your quota the projects use (your whole home folder counts, not just projects). The default location (beside the project) is inside your home folder when the project is, so those zips still count against the quota as one file each; choose an archive folder on another drive or a share to free the space. Archiving only reads the project; links (junctions, symlinks) inside are not stored. Only the project folders are audited; this does not measure the rest of your home folder.
 
+## Remote audit (pull requests and issues waiting on you)
+
+**Settings > Remote audit...** asks GitHub, through the `gh` command you already use for Create remote repository (install it from https://cli.github.com and run `gh auth login`), what is open on the remote of every project, and lists the projects that need you first:
+
+- **Review asked**: pull requests whose review was requested of you.
+- **My PRs to fix**: your own pull requests with changes requested, merge conflicts or failing checks.
+- **Issues for me**: open issues assigned to you.
+- **Open PRs / Open issues / Oldest (days)**: everything open (counted up to 100), and the longest time since any of it was touched.
+- **Local**: uncommitted changes and unpushed commits, which git already knows without asking GitHub.
+
+Select a project to see its items (the ones that need you first, in orange); double-click an item to open it in the browser, or a project to open its repository. Nothing is asked until you open the window; **Check again** repeats it. It only reads: `gh pr list` and `gh issue list`, four projects at a time. Only GitHub remotes are checked (others show "Not on GitHub"); a repository you cannot see shows "Cannot read" with GitHub's message when you hover. `-RemoteScan` prints the same as JSON without a window.
+
 ## Updates
 
 On startup the picker checks GitHub **releases** (at most daily, without slowing startup; nothing happens until a release is published). When a newer one exists you can click **What's new**, **Update now** (in place, with backup and rollback; settings are kept) or **Skip this version**. After an update it offers to open the [changelog](CHANGELOG.md), which is also under **Settings > Changelog**. Turn the check off with `checkForUpdates: false`.
@@ -154,7 +166,7 @@ Settings live outside the repo in `~\.config\workspace_app\` (`config.json` glob
 
 ## Safety
 
-Launching never modifies your projects; the app writes only its own files in the settings folder. The only network calls are the update check (one read of the public releases list) and the Git actions you confirm (create remote, push). The **Git** menu, **New project**, **Rename project** and **Delete local copy** are the only things that change your files, and only after you confirm (deleting asks you to confirm in a window that shows the exact command, never deletes anything with unsaved or unpushed work, and re-checks right before it runs); it uses your existing `gh` / `glab` / `az` sign-in and never sees a token.
+Launching never modifies your projects; the app writes only its own files in the settings folder. The only network calls are the update check (one read of the public releases list), the Git actions you confirm (create remote, push) and, only when you open **Settings > Remote audit...**, read-only `gh` queries for open pull requests and issues. The **Git** menu, **New project**, **Rename project** and **Delete local copy** are the only things that change your files, and only after you confirm (deleting asks you to confirm in a window that shows the exact command, never deletes anything with unsaved or unpushed work, and re-checks right before it runs); it uses your existing `gh` / `glab` / `az` sign-in and never sees a token.
 
 ## More
 
