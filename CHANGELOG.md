@@ -4,6 +4,13 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.17.0 - 2026-12-05
+
+### Added
+- **Disk usage audit and archive, for a home folder with a size or file-count quota.** **Settings > Disk usage audit...** lists every project, biggest first, with size, file count and last use, and a verdict: delete the local copy (Safe/Review), **Archive first**, or Blocked. **Archive selected...** (also in the delete window) zips the selected folders on a background thread, by default next to each project (or into your `archiveFolder`; the window warns when that is inside your home folder), reads every file back out of the zip, re-counts the source and only then accepts it; the row then becomes Safe and Delete selected removes the original through the usual confirmation, with the zip as the way back (`Expand-Archive` command shown and logged, and written inside the zip). This covers folders git cannot restore: uncommitted work, stashes, unpushed commits, no remote, untracked files, plain non-git folders. Blocked stays blocked (open tab, Claude Code references, outside your projects folders). Links are not stored. The detail pane lists the rebuildable folders inside each project (`node_modules`, `.venv`, `target`, ...) with size and file count. New settings `quotaGB`, `quotaFiles` (show how much of the quota the projects use) and `archiveFolder`. `-CleanupScan` also reports `archivable` and the rebuildable size.
+### Fixed
+- **The Cancel button of the delete confirmation window was below the window edge.** It now sits beside Delete (Esc and Enter always cancelled).
+
 ## 1.16.0 - 2026-12-05
 
 ### Added
