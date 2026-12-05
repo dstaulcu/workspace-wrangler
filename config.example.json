@@ -27,6 +27,8 @@
   "git": "git",
   "theme": "system",
   "zoom": 100,
+  "cleanupDays": 90,
+  "cleanupParallel": 3,
   "hotkey": "Ctrl+Alt+W",
   "claudeVariants": [
     { "name": "Plan mode", "args": "--permission-mode plan" }

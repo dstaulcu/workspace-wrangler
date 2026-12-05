@@ -11,6 +11,7 @@ A small picker that lists your project folders (newest activity first) and opens
 - **Start the day in one click:** right-click the list > **Reopen last session** launches the projects you launched last time.
 - **Always know what's open:** the picker marks projects that already have tabs open; **Switch** jumps to the right window, **Launch** never duplicates one.
 - **See where things stand:** last activity, branch, dirty/clean and a link to each repo's remote.
+- **Free up disk space:** right-click > **Delete local copy...** (or **Settings > Free up space...** to list old, clean, pushed projects) checks that everything is on the remote, shows the exact delete command, and removes the folder in the background only after you type a confirmation.
 - **Do the chores:** open projects in your IDE, create repositories on GitHub / GitLab / Azure DevOps, cascade all windows with a hotkey.
 
 ## Take a look
@@ -84,7 +85,7 @@ For a fresh Claude conversation use right-click > **Launch > Claude session**, o
 
 ## Project cost (optional)
 
-The first time you start the picker it asks whether to show what each project has cost. If you say yes, a **Cost** column appears with each project's estimated API-equivalent Claude Code cost; hover a value for sessions, the last 7 and 30 days and the cost by model. It is computed from the session files Claude Code keeps under `~\.claude\projects` (read-only, local, nothing is sent; subagents included). The Wrangler keeps only token counts and model names in its own `costs.json`, so totals survive Claude Code deleting old sessions. Prices are list prices from `assets/model-prices.json` (add or change models in `~\.config\workspace_app\model-prices.json`); a `~` before an amount means some models are not in the table yet. It is an estimate of what the tokens would cost at API prices, not what a subscription plan bills. Turn it on or off under **Settings > Show project cost**.
+Cost is off by default; turn it on under **Settings > Show project cost**. Then a **Cost** column appears with each project's estimated API-equivalent Claude Code cost; hover a value for sessions, the last 7 and 30 days and the cost by model. It is computed from the session files Claude Code keeps under `~\.claude\projects` (read-only, local, nothing is sent; subagents included). The Wrangler keeps only token counts and model names in its own `costs.json`, so totals survive Claude Code deleting old sessions. Prices are list prices from `assets/model-prices.json` (add or change models in `~\.config\workspace_app\model-prices.json`); a `~` before an amount means some models are not in the table yet. It is an estimate of what the tokens would cost at API prices, not what a subscription plan bills. Turn it on or off under **Settings > Show project cost**.
 
 ```mermaid
 flowchart LR
@@ -100,9 +101,22 @@ The ledger is a small aggregate, so the raw files are only needed until they hav
 
 ## Claude status (optional)
 
-**Settings > Show Claude status** adds a **Status** column that says what Claude is doing in each open project: **working**, **needs you** (waiting for a permission, an answer or a plan approval, shown in bold orange) or **done** (finished its turn). Hover a value for when it changed and what Claude is waiting for, pick **Needs you (Claude)** in the state dropdown to see only those, and click the column header to sort the waiting ones to the top. While the picker is open (it can be minimized), a Windows notification tells you when a project needs you or is done, unless its terminal is already in front; click the notification to jump to that project's Claude tab. **Settings > Notify when a project needs you** turns just the notifications off.
+The **Status** column is on by default (turn it off under **Settings > Show Claude status**). It says what Claude is doing in each open project: **working**, **needs you** (waiting for a permission, an answer or a plan approval, shown in bold orange) or **done** (finished its turn). Hover a value for when it changed and what Claude is waiting for, pick **Needs you (Claude)** in the state dropdown to see only those, and click the column header to sort the waiting ones to the top. While the picker is open (it can be minimized), a Windows notification tells you when a project needs you or is done, unless its terminal is already in front; click the notification to jump to that project's Claude tab. **Settings > Notify when a project needs you** turns just the notifications off.
 
 How it works: Claude sessions the Wrangler launches start with `claude --settings` pointing at a small hooks file in the Wrangler's own settings folder, so Claude Code calls `Write-ClaudeStatus.ps1` when you send a prompt, when it asks for something and when it finishes. That script writes a tiny status file per project next to your other Wrangler settings. Your own Claude Code settings are not changed, nothing is sent anywhere, and projects that were already open start reporting the next time you launch them. The idea comes from [Herdr](https://herdr.dev), which marks every agent as working, blocked or done.
+
+## Free up disk space
+
+Home folder with a quota? **Settings > Free up space...** lists projects that look safe to delete from this computer: a git repository with a remote, nothing uncommitted, nothing unpushed, closed, and not used for `cleanupDays` days (default 90; "used" counts the last commit, the last file change and the last Claude Code session). **Right-click a project > Delete local copy...** does the same for the rows you choose. The **Cleanup candidates** entry in the state dropdown narrows the main list to the same first-look candidates.
+
+Each folder is checked against its remote in the background before it can be deleted, and a row says **Safe**, **Review** or **Blocked** with the reason:
+
+- **Blocked** (no override): uncommitted or untracked files, stashes, commits on any local branch that the remote does not have (compared with what the remote has *right now*, using the read-only `git ls-remote`; if the remote has moved ahead, **Fetch + check again** brings its commits in so they can be compared), other worktrees, a repository inside the folder, an unreachable remote, an open terminal tab, a folder that is a link or not directly inside one of your projects folders, this app's own folder or settings, and anything **Claude Code refers to by path**: a marketplace installed from the folder (with the plugins from it), hooks or settings in `~\.claude\settings.json`, or another project's `.claude\settings.json` or `.mcp.json`. Remove the marketplace first (`/plugin marketplace remove <name>`) to free such a folder.
+- **Review**: files git does not track that would be lost, such as `.env` files, keys and local databases, and local tags the remote lacks. A repository with **no remote at all** is also Review ("Only copy"): deleting it cannot be undone and there is no restore command, so a throwaway project can be removed this way, but the confirmation says so plainly and shows no clone command. Uncommitted files, stashes and the other blockers still apply, and a plain folder that is not a git repository stays blocked. You must tick that you accept losing them.
+
+Before anything is deleted you see: the exact command (`cmd.exe /d /c rmdir /s /q "\\?\<folder>"`, the same text that runs), the command to clone it back, and the checks behind them. If there are warnings you tick a box saying you have read them; then the Delete button is enabled, and each folder is checked once more right before it is removed, including a quick rename of the folder and back to catch one that an editor, terminal or other program still has open. Deleting runs in separate `cmd.exe` processes, `cleanupParallel` at a time (default 3), so the picker stays usable; the log (**Settings > Open the log**) records each command and how to restore the folder. Claude Code's saved conversations for the folder are not deleted, so a fresh clone to the same path resumes them. `-CleanupScan` prints the same assessment as JSON without a window and deletes nothing.
+
+What the checks do not cover: files marked assume-unchanged or skip-worktree, and local-only edits to `.git/config` or hooks. Repositories whose remote is a local path rather than a web address are not listed as candidates automatically, but can still be checked and deleted from the right-click menu.
 
 ## Updates
 
@@ -119,6 +133,7 @@ powershell.exe -NoProfile -File $s -Project a,b -DryRun  # print the wt command 
 powershell.exe -NoProfile -File $s -Focus a              # raise a's open tab
 powershell.exe -NoProfile -File $s -Cascade              # cascade all open workspaces
 powershell.exe -NoProfile -File $s -List                 # projects as JSON
+powershell.exe -NoProfile -File $s -CleanupScan          # projects whose local copy could be deleted, checked against their remotes (JSON, deletes nothing)
 ```
 
 Also: `-All -Top N`, `-Root`, `-Filter`, `-Fresh`, `-NoShell`, `-NoDiff`, `-NoColor`, `-Picker Grid`, `-Window <id>`, `-CheckUpdate`.
@@ -129,7 +144,7 @@ Settings live outside the repo in `~\.config\workspace_app\` (`config.json` glob
 
 ## Safety
 
-Launching never modifies your projects; the app writes only its own files in the settings folder. The only network calls are the update check (one read of the public releases list) and the Git actions you confirm (create remote, push). The **Git** menu, **New project** and **Rename project** are the only things that change your files, and only after you confirm; it uses your existing `gh` / `glab` / `az` sign-in and never sees a token.
+Launching never modifies your projects; the app writes only its own files in the settings folder. The only network calls are the update check (one read of the public releases list) and the Git actions you confirm (create remote, push). The **Git** menu, **New project**, **Rename project** and **Delete local copy** are the only things that change your files, and only after you confirm (deleting asks you to confirm in a window that shows the exact command, never deletes anything with unsaved or unpushed work, and re-checks right before it runs); it uses your existing `gh` / `glab` / `az` sign-in and never sees a token.
 
 ## More
 
