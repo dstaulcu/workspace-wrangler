@@ -4,6 +4,21 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.16.0 - 2026-12-05
+
+### Added
+- **Free up disk space: delete the local copy of a project that is safe on its remote.** Made for a home folder with a quota. **Settings > Free up space...** lists projects that are clean git repositories on a remote and have not been used for `cleanupDays` days (default 90; the last commit, the last file change and the last Claude Code session all count), checks each against its remote in the background, and marks it **Safe**, **Review** or **Blocked** with the reason. **Right-click a project > Delete local copy...** does the same for the rows you choose, and **Cleanup candidates** in the state dropdown narrows the main list to the likely ones.
+  - Blocked, with no override: uncommitted or untracked files, stashes, commits the remote does not have (compared with what the remote has right now, via the read-only `git ls-remote`; **Fetch + check again** brings in a remote that moved ahead), other worktrees, a repository inside the folder, an unreachable remote, an open terminal tab, a link or a folder that is not directly inside one of your projects folders, this app's own folder and settings, and anything Claude Code refers to by path: a plugin marketplace installed from the folder (with the plugins from it), hooks or settings in `~\.claude\settings.json`, or another project's `.claude\settings.json` / `.mcp.json`. Review (you must accept): ignored files such as `.env`, keys and local databases, local tags the remote lacks, and a repository with no remote at all ("Only copy": cannot be restored, the confirmation says so and shows no clone command).
+  - Nothing is deleted without a confirmation window that shows the exact command (the same text is what runs), the command to clone the folder back, and every check behind it; if there are warnings you tick a box saying you have read them to enable Delete, and Enter and Esc both cancel. Each folder is checked once more right before it is removed, including a quick rename of the folder and back to catch one that an editor, terminal or other program still has open.
+  - Deleting never blocks the picker: each folder goes to its own `cmd.exe /d /c rmdir /s /q "\\?\<folder>"` process, `cleanupParallel` (default 3) at a time, after which the folder is confirmed gone (the exit code of `rmdir` cannot be trusted with very deep folders). Junctions and symlinks inside are removed as links, never followed. Each deletion and its restore command is written to the log. Claude Code's saved conversations are left alone, so a clone to the same path resumes them.
+  - `-CleanupScan` prints the same assessment as JSON without a window and deletes nothing. New settings `cleanupDays` and `cleanupParallel`.
+  - Not covered by the checks: files marked assume-unchanged or skip-worktree, and local-only edits to `.git/config` or hooks. Repositories whose remote is a local path are not listed as candidates automatically (right-click still works).
+
+### Changed
+- **The Claude Status column is now on by default.** Anyone who had it switched off in `config.json` (`showStatus: false`) keeps it off; turn it off under Settings > Show Claude status.
+- **First run no longer asks about cost.** Cost stays off until you turn it on under Settings > Show project cost. Instead, once, the picker asks whether to keep Claude Code's session history (sets `cleanupPeriodDays` to 90 in `~\.claude\settings.json` after you say yes, with a `.bak` backup and nothing else touched; skipped when it is already 90 days or more), because cost totals and later reviews read those files. Also under Settings > Claude Code data health.
+- **The status line can no longer cover the buttons.** A long or multi-line message (a git error, "Launch failed: ...") used to grow the label downward over the button row and swallow clicks. It is now one fixed line that ends in "..." before the help links; the whole message is its tooltip, and clicking it opens it in a window with a Copy button.
+
 ## 1.15.0 - 2026-12-02
 
 ### Added

@@ -72,7 +72,7 @@ The important consequence: **the ledger only knows about sessions the Wrangler h
 |---|---|---|
 | **Cost per project** (this feature) | Only until the Wrangler has scanned them once | The default 30 days is fine if you open the picker at least that often. Longer is a safety margin. |
 | **Resuming old conversations** (`claude --resume`, `--continue`) | Yes, the transcript is the conversation | As long as you want to be able to go back |
-| **Reviewing how you work** (what you asked, which tools and features you used), a possible future Wrangler feature | Yes, today nothing aggregates this | Long (for example 3650 days), until such facts are aggregated like cost is |
+| **Reviewing how you work** (what you asked, which tools and features you used), a possible future Wrangler feature | Yes, today nothing aggregates this | Long (the first-run question suggests 90 days; raise it further if you want older history), until such facts are aggregated like cost is |
 | **Fewer plain-text secrets lying around** (transcripts include anything a tool printed, such as `.env` contents) | The opposite: shorter is safer | Short |
 
 So your instinct is right for cost: an aggregate is enough, and that is why the ledger exists. The same idea would let usage reviews work with short raw retention too: record small per-day facts (tool counts, slash commands, subagent use, models) when a session is first seen, then let the raw file expire. That aggregation does not exist yet.

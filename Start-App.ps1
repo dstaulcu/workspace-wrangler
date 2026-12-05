@@ -32,6 +32,7 @@
 .PARAMETER Focus      Bring an already-open project's tab (and its window) to the foreground; exit 1 if none is open.
 .PARAMETER Window     Value for wt's -w (e.g. 0 = most recent existing window): put all tabs in that window. Default: a new window per project.
 .PARAMETER Cascade    Find every open workspace window, restore it if minimized, cascade them on the primary screen and bring them to the front; no UI. The picker's global hotkey (config `hotkey`) does the same.
+.PARAMETER CleanupScan Print the projects the Free up space window would offer for deleting their local copy (idle, clean, on a remote), each checked against its remote, as JSON and exit. Read-only: it deletes nothing. -Filter or -Project assess those projects whatever their age.
 .PARAMETER CheckUpdate Check GitHub for a newer release, print the result as JSON and exit (no UI).
 .PARAMETER Restarted  Internal: set when the picker restarts itself (after an update or a settings change), so the new one waits for the old one to exit instead of raising it.
 .PARAMETER DryRun     Print the wt arguments instead of launching.
@@ -54,12 +55,13 @@ param(
     [string]$Focus,
     [switch]$Cascade,
     [switch]$CheckUpdate,
+    [switch]$CleanupScan,
     [switch]$Restarted,
     [switch]$DryRun
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.15.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '1.16.0'   # bump on every release; the update check compares it with the latest GitHub release tag
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
 try {
@@ -75,7 +77,8 @@ $cfg = @{
     checkForUpdates = $true; updateCheckHours = 24; updateRepo = $AppRepo
     gitOpsOrg = ''; gitOpsTargets = @(); gitOpsVisibility = 'private'; defaultBranch = 'main'
     ide = 'code'; ideArgs = '-n'; git = 'git'; hotkey = 'Ctrl+Alt+W'; claudeVariants = @(); theme = 'system'; zoom = 100
-    showStatus = $false; statusNotify = $true
+    showStatus = $true; statusNotify = $true
+    cleanupDays = 90; cleanupParallel = 3   # Free up space: idle days before a project is offered for local deletion; folders deleted at once
 }
 # Settings live outside the repo so they survive updates; files from older versions are moved over once.
 $ConfigDir = Join-Path $env:USERPROFILE '.config\workspace_app'
@@ -87,7 +90,7 @@ if ($ConfigOverride) { $ConfigDir = $env:WORKSPACE_APP_CONFIG }
 # broken); -DryRun and the command-line switches just read the old folder in place. Runs when the new folder has none of our files yet.
 $hasOwn = @('config.json', 'state.json', 'presets.json', 'layouts.json' | Where-Object { Test-Path -LiteralPath (Join-Path $ConfigDir $_) }).Count -gt 0
 if (-not $hasOwn -and -not $ConfigOverride) {
-    $readOnlyRun = $DryRun -or $List -or $All -or $CheckUpdate -or $Cascade -or [bool]$Focus -or ($Project.Count -gt 0)
+    $readOnlyRun = $DryRun -or $List -or $CleanupScan -or $All -or $CheckUpdate -or $Cascade -or [bool]$Focus -or ($Project.Count -gt 0)
     foreach ($legacyName in 'workspace_wrangler', 'workspace_picker') {
         $legacyDir = Join-Path $env:USERPROFILE (Join-Path '.config' $legacyName)
         if (-not (Test-Path -LiteralPath $legacyDir)) { continue }
@@ -147,12 +150,13 @@ if (Test-Path -LiteralPath $stateFile) {
         $state.select = @($s.select | Where-Object { $_ })
         if ($s.lastUpdateCheck) { $state.lastUpdateCheck = [string]$s.lastUpdateCheck }
         if ($s.skipVersion) { $state.skipVersion = [string]$s.skipVersion }
+        if ($s.historyAsked) { $state.historyAsked = [string]$s.historyAsked }
         if ($s.update) { $state.update = $s.update }
         if ($s.pending) { foreach ($pp in $s.pending.PSObject.Properties) { $state.pending[$pp.Name] = [string]$pp.Value } }
     } catch { Write-Warning "Could not parse state.json: $_" }
 }
 function Save-State {
-    try { New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null; ([pscustomobject]@{ last = @($state.last); select = @($state.select); lastUpdateCheck = $state.lastUpdateCheck; skipVersion = $state.skipVersion; update = $state.update; pending = $state.pending } | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $stateFile -Encoding UTF8 }
+    try { New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null; ([pscustomobject]@{ last = @($state.last); select = @($state.select); lastUpdateCheck = $state.lastUpdateCheck; skipVersion = $state.skipVersion; historyAsked = $state.historyAsked; update = $state.update; pending = $state.pending } | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $stateFile -Encoding UTF8 }
     catch { Write-Warning "Could not save state.json: $_" }
 }
 
@@ -210,7 +214,7 @@ function Test-ClaudeHistory([string]$Dir) {
     return (Test-Path -LiteralPath (Join-Path $env:USERPROFILE ".claude\projects\$enc"))
 }
 
-# ---------------------------------------------------------------- Claude status (opt-in; config showStatus)
+# ---------------------------------------------------------------- Claude status (on by default; config showStatus)
 # Sessions the app launches get Claude Code hooks from its own settings file (claude --settings <file>), so ~\.claude\settings.json
 # is never changed. Each hook runs Write-ClaudeStatus.ps1, which writes <settings folder>\status\<encoded project path>.json:
 # working (prompt sent), waiting (permission, question or plan approval), done (turn finished); the file goes away when the session ends.
@@ -455,13 +459,16 @@ function ConvertTo-RemoteWebUrl([string]$Remote) {
 
 function Get-GitInfo([string]$Dir) {
     if (-not (Test-Path -LiteralPath (Join-Path $Dir '.git'))) { return $null }
-    $branch = ''; $dirty = $null; $url = $null; $originHead = ''
+    $branch = ''; $dirty = $null; $url = $null; $originHead = ''; $ahead = $null; $behind = $null; $hasUp = $false
     try {
         # One call for branch + dirty state (porcelain v2: "# branch.head <name>" header, then one line per change).
         $st = @(& git -C $Dir status --porcelain=v2 --branch 2>$null)
         if ($LASTEXITCODE -eq 0) {
             $bl = $st | Where-Object { $_ -like '# branch.head *' } | Select-Object -First 1
             if ($bl) { $b = ([string]$bl).Substring(14).Trim(); if ($b -ne '(detached)') { $branch = $b } }
+            # "# branch.ab +<ahead> -<behind>" is only printed when the branch tracks an upstream (as last fetched; no network).
+            $ab = $st | Where-Object { $_ -like '# branch.ab *' } | Select-Object -First 1
+            if ($ab -and ([string]$ab) -match '^# branch\.ab \+(\d+) -(\d+)') { $hasUp = $true; $ahead = [int]$Matches[1]; $behind = [int]$Matches[2] }
             $dirty = [bool]($st | Where-Object { $_ -and -not ([string]$_).StartsWith('#') } | Select-Object -First 1)
         }
         $oh = "$(& git -C $Dir symbolic-ref --short refs/remotes/origin/HEAD 2>$null)".Trim()   # what this clone last learned origin's default branch is (a local ref, no network)
@@ -477,7 +484,7 @@ function Get-GitInfo([string]$Dir) {
             if ($u) { $url = $u; break }
         }
     } catch { }
-    [pscustomobject]@{ Branch = $branch; Dirty = $dirty; RemoteUrl = $url; OriginHead = $originHead }
+    [pscustomobject]@{ Branch = $branch; Dirty = $dirty; RemoteUrl = $url; OriginHead = $originHead; HasUpstream = $hasUp; Ahead = $ahead; Behind = $behind }
 }
 
 # Last-active time and git info for many projects at once. Each project costs one or two git processes (or a
@@ -1264,6 +1271,411 @@ function Show-HiddenFoldersDialog($OwnerForm, [string[]]$Names) {
     , $out
 }
 
+# Read-only text in a themed window with a Copy button: for long messages, commands and listings that do not fit the picker's one-line status.
+function Show-TextDialog($OwnerForm, [string]$Title, [string]$Text, [string]$Intro = '') {
+    $dlg = New-ThemedForm
+    $dlg.Text = $Title; $dlg.ClientSize = New-Object System.Drawing.Size(780, 460); $dlg.StartPosition = 'CenterParent'; $dlg.MinimizeBox = $false; $dlg.ShowInTaskbar = $false
+    $dlg.MinimumSize = New-Object System.Drawing.Size(420, 260)
+    $y = 10
+    if ($Intro) {
+        $l = New-Object System.Windows.Forms.Label; $l.AutoSize = $false; $l.UseMnemonic = $false; $l.Text = $Intro
+        $l.Location = New-Object System.Drawing.Point(12, 10); $l.Size = New-Object System.Drawing.Size(756, 40); $l.Anchor = 'Top,Left,Right'; $dlg.Controls.Add($l); $y = 54
+    }
+    $tb = New-Object System.Windows.Forms.TextBox; $tb.Multiline = $true; $tb.ReadOnly = $true; $tb.ScrollBars = 'Both'; $tb.WordWrap = $false
+    $tb.Location = New-Object System.Drawing.Point(12, $y); $tb.Size = New-Object System.Drawing.Size(756, (410 - $y)); $tb.Anchor = 'Top,Bottom,Left,Right'
+    $tb.Text = ($Text -replace "(?<!\r)\n", "`r`n"); $tb.SelectionStart = 0; $tb.SelectionLength = 0
+    $copy = New-Object System.Windows.Forms.Button; $copy.Text = 'Copy'; $copy.Size = New-Object System.Drawing.Size(90, 28); $copy.Location = New-Object System.Drawing.Point(578, 422); $copy.Anchor = 'Bottom,Right'
+    $close = New-Object System.Windows.Forms.Button; $close.Text = 'Close'; $close.Size = New-Object System.Drawing.Size(90, 28); $close.Location = New-Object System.Drawing.Point(678, 422); $close.Anchor = 'Bottom,Right'
+    $close.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $dlg.CancelButton = $close; $dlg.AcceptButton = $close
+    $dlg.Controls.AddRange(@($tb, $copy, $close))
+    $copy.Add_Click({ try { [System.Windows.Forms.Clipboard]::SetText($tb.Text); $copy.Text = 'Copied' } catch { $copy.Text = 'Not copied' } }.GetNewClosure())
+    [void]$dlg.ShowDialog($OwnerForm); $dlg.Dispose()
+}
+
+# What deleting a folder would remove, for the "What's inside" preview. Nothing is touched; it reads the sizes the assessment measured.
+function Get-CleanupPreviewText($A) {
+    $nl = "`r`n"
+    $s = "$($A.Path)$nl$nl"
+    if ($null -eq $A.SizeBytes) { return ($s + 'The size was not measured for this folder (it is not allowed to be deleted from here, or the check has not finished).' + $nl) }
+    $s += "Deleting it removes $(Format-Bytes $A.SizeBytes) in $($A.FileCount) file(s).$nl$nl"
+    $s += "What is directly inside it, biggest first:$nl"
+    foreach ($t in @($A.Top | Select-Object -First 20)) {
+        $note = ''; if ($t.Name -ieq '.git') { $note = '   <- git history; the remote has it' }
+        $s += ('  {0,10}  {1,7} file(s)  {2}{3}{4}' -f (Format-Bytes $t.Bytes), $t.Files, $t.Name, $note, $nl)
+    }
+    if (@($A.Top).Count -gt 20) { $s += "  ... and $(@($A.Top).Count - 20) more entries$nl" }
+    if ($A.Links) { $s += "$nl$($A.Links) link(s) (junctions or symlinks) inside are removed as links; whatever they point to is not touched.$nl" }
+    $s + "$nl(This preview deleted nothing.)$nl"
+}
+
+# The window every deletion has to pass through: shows exactly what will run, the checks behind it, how to get the folders back, and asks you to tick the
+# acknowledgement when there are warnings. $Targets are Safe/Review assessments. Returns $true to go ahead. $Fn.Preview builds the "What gets deleted" text, $Fn.ShowText shows it.
+function Show-CleanupConfirmDialog($OwnerForm, $Targets, [hashtable]$Fn, [int]$Parallel = 3, [bool]$DryRun = $false) {
+    $Targets = @($Targets)
+    $n = $Targets.Count
+    $total = [long]0; foreach ($t in $Targets) { if ($null -ne $t.SizeBytes) { $total += [long]$t.SizeBytes } }
+    $warns = @(); foreach ($t in $Targets) { foreach ($w in @($t.Warnings)) { $warns += ($t.Name + ' - ' + $w) } }
+    $dlg = New-ThemedForm
+    $dlg.Text = $(if ($DryRun) { 'Delete local copies (dry run: nothing will be deleted)' } else { 'Delete local copies' })
+    $dlg.ClientSize = New-Object System.Drawing.Size(900, 700); $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.StartPosition = 'CenterParent'; $dlg.ShowInTaskbar = $false
+    $mk = {
+        param($text, $x, $y, $w, $h)
+        $l = New-Object System.Windows.Forms.Label; $l.AutoSize = $false; $l.UseMnemonic = $false; $l.Text = $text
+        $l.Location = New-Object System.Drawing.Point($x, $y); $l.Size = New-Object System.Drawing.Size($w, $h); $l
+    }
+    $mt = {
+        param($text, $x, $y, $w, $h)
+        $t = New-Object System.Windows.Forms.TextBox; $t.Multiline = $true; $t.ReadOnly = $true; $t.ScrollBars = 'Both'; $t.WordWrap = $false
+        $t.Location = New-Object System.Drawing.Point($x, $y); $t.Size = New-Object System.Drawing.Size($w, $h); $t.Text = ($text -replace "(?<!\r)\n", "`r`n"); $t
+    }
+    $what = $(if ($n -eq 1) { "this folder" } else { "these $n folders" })
+    $onlyCopies = @($Targets | Where-Object { $_.OnlyCopy })
+    $headText = "Permanently delete $what from this computer ($(Format-Bytes $total) in total)?  The commits are on the remote (checked just now), so a clone gets them back. Anything git does not track (see Warnings) is gone for good. Nothing is sent to the Recycle Bin."
+    if ($onlyCopies.Count) { $headText = "Permanently delete $what from this computer ($(Format-Bytes $total) in total)?  " + $(if ($onlyCopies.Count -eq $n) { "There is NO remote copy: this is the only copy there is and it cannot be brought back." } else { "$($onlyCopies.Count) of them have NO remote copy (" + (($onlyCopies | ForEach-Object { $_.Name }) -join ', ') + "): those cannot be brought back." }) + " Nothing is sent to the Recycle Bin." }
+    $head = & $mk $headText 12 10 876 52
+    $lv = New-Object System.Windows.Forms.ListView; $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.HideSelection = $false; $lv.MultiSelect = $false; $lv.GridLines = $true
+    $lv.Location = New-Object System.Drawing.Point(12, 68); $lv.Size = New-Object System.Drawing.Size(876, 110)
+    foreach ($c in @(@('Folder (full path)', 380), @('Size', 70), @('Last used', 100), @('Remote', 300))) { [void]$lv.Columns.Add($c[0], $c[1]) }
+    foreach ($t in $Targets) {
+        $it = New-Object System.Windows.Forms.ListViewItem([string]$t.Path)
+        [void]$it.SubItems.Add($(if ($null -ne $t.SizeBytes) { Format-Bytes $t.SizeBytes } else { '?' })); [void]$it.SubItems.Add($(if ($t.LastUsed) { ([datetime]$t.LastUsed).ToString('yyyy-MM-dd') } else { '' })); [void]$it.SubItems.Add($(if ($t.OnlyCopy) { '(none: only copy)' } else { [string]$t.Remote }))
+        $it.Tag = $t; [void]$lv.Items.Add($it)
+    }
+    if ($lv.Items.Count) { $lv.Items[0].Selected = $true }
+    $lCmd = & $mk "Exactly what will run (the same text is executed, once per folder; copy it to run it yourself instead):" 12 186 876 20
+    $tCmd = & $mt (($Targets | ForEach-Object { $_.DeleteCommand }) -join "`n") 12 208 876 (22 + 17 * [Math]::Min(5, $n))
+    $y2 = 208 + 22 + 17 * [Math]::Min(5, $n) + 8
+    $lWarn = & $mk "Warnings (files that are not in any commit and would be lost):" 12 $y2 876 20
+    $warnText = $(if ($warns.Count) { $warns -join "`n" } else { '(none)' })
+    $tWarn = & $mt $warnText 12 ($y2 + 22) 876 56
+    $chkAck = New-Object System.Windows.Forms.CheckBox; $chkAck.AutoSize = $false; $chkAck.Text = $(if ($onlyCopies.Count) { 'I have read the warnings. I understand deleting is permanent and a folder with no remote cannot be restored.' } else { 'I have read the warnings and accept losing those files.' }); $chkAck.Location = New-Object System.Drawing.Point(12, ($y2 + 82)); $chkAck.Size = New-Object System.Drawing.Size(876, 22)
+    $chkAck.Visible = ($warns.Count -gt 0)
+    $y3 = $y2 + 110
+    $lBack = & $mk "To get a folder back later (these are not run):" 12 $y3 876 20
+    $tBack = & $mt (($Targets | ForEach-Object { if ($_.CloneCommand) { $_.CloneCommand } else { "(none: $($_.Name) has no remote, so it cannot be restored)" } }) -join "`n") 12 ($y3 + 22) 876 (22 + 17 * [Math]::Min(3, $n))
+    $y4 = $y3 + 22 + 22 + 17 * [Math]::Min(3, $n) + 8
+    $lInfo = & $mk ("Just before each folder is deleted its checks run again against the remote; a folder that changed in the meantime is skipped. Up to $Parallel folders are deleted at once in the background, so the picker stays usable. Claude Code's saved conversations for these folders are not deleted.") 12 $y4 876 52
+    $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.Size = New-Object System.Drawing.Size(100, 30); $cancel.Location = New-Object System.Drawing.Point(560, ($y4 + 114)); $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $go = New-Object System.Windows.Forms.Button; $go.Text = $(if ($DryRun) { 'Dry run' } elseif ($n -eq 1) { 'Delete folder' } else { "Delete $n folders" }); $go.Size = New-Object System.Drawing.Size(210, 30); $go.Location = New-Object System.Drawing.Point(678, ($y4 + 60)); $go.Enabled = ($warns.Count -eq 0)
+    $zf = 1.0; if ('WoTheme' -as [type]) { $zf = [Math]::Max(0.7, [WoTheme]::Zoom / 100.0) }
+    $maxH = [int]([System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height * 0.9 / $zf)
+    $dlg.AutoScroll = $true
+    $dlg.ClientSize = New-Object System.Drawing.Size(900, [Math]::Min(($y4 + 104), $maxH))
+    $dlg.CancelButton = $cancel; $dlg.AcceptButton = $cancel   # Enter and Esc both cancel; deleting needs a deliberate click
+    $dlg.Controls.AddRange(@($head, $lv, $lCmd, $tCmd, $lWarn, $tWarn, $chkAck, $lBack, $tBack, $lInfo, $cancel, $go))
+    $refresh = { $go.Enabled = ($warns.Count -eq 0 -or $chkAck.Checked) }.GetNewClosure()
+    $chkAck.Add_CheckedChanged($refresh)
+    $go.Add_Click({ $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.Close() }.GetNewClosure())
+    $dlg.Add_Shown({ $cancel.Focus() }.GetNewClosure())
+    $res = $dlg.ShowDialog($OwnerForm); $dlg.Dispose()
+    ($res -eq [System.Windows.Forms.DialogResult]::OK)
+}
+
+# The "Free up space" window: lists the projects that look removable (old, clean, on a remote), checks each one in the background against its remote,
+# and deletes the ones you confirm, in parallel and in the background. $Opts: Mode (discover | selected), Days, Parallel, Open, Parents, Folders, AppPaths,
+# RefIndex, DryRun. $Fn: scriptblocks into the script (Candidate, Args, StartAnalysis, Receive, Stop, Delete, Log, Preview, Confirm, ShowText).
+# Returns @{ Deleted = paths; Freed = bytes }.
+function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn) {
+    $ctx = @{
+        Results = @{}; Rows = @(); Task = $null; Deleted = New-Object System.Collections.ArrayList; Freed = [long]0
+        Del = @{}; Queue = New-Object System.Collections.ArrayList; Active = 0; Hidden = 0; Fixing = $false; StatusFull = ''
+        Themed = [bool]('WoTheme' -as [type]); Mode = [string]$Opts.Mode; Parallel = [Math]::Max(1, [int]$Opts.Parallel); DryRun = [bool]$Opts.DryRun
+    }
+    $ctx.AllRows = @($Rows | Sort-Object @{ Expression = { if ($_.LastActiveDt) { $_.LastActiveDt } else { [datetime]::MaxValue } } })
+    $dlg = New-ThemedForm
+    $dlg.Text = $(if ($ctx.Mode -eq 'discover') { 'Free up space: projects you can delete locally' } else { 'Delete local copies' })
+    $dlg.ClientSize = New-Object System.Drawing.Size(1000, 640); $dlg.MinimumSize = New-Object System.Drawing.Size(760, 520); $dlg.StartPosition = 'CenterParent'; $dlg.ShowInTaskbar = $false; $dlg.MinimizeBox = $false
+
+    $lDays = New-Object System.Windows.Forms.Label; $lDays.Text = 'Not used for at least'; $lDays.AutoSize = $true; $lDays.Location = New-Object System.Drawing.Point(12, 16)
+    $num = New-Object System.Windows.Forms.NumericUpDown; $num.Minimum = 0; $num.Maximum = 3650; $num.Value = [Math]::Max(0, [Math]::Min(3650, [int]$Opts.Days)); $num.Location = New-Object System.Drawing.Point(150, 12); $num.Width = 64
+    $lDays2 = New-Object System.Windows.Forms.Label; $lDays2.Text = 'days'; $lDays2.AutoSize = $true; $lDays2.Location = New-Object System.Drawing.Point(220, 16)
+    $chkSafe = New-Object System.Windows.Forms.CheckBox; $chkSafe.Text = 'Hide blocked'; $chkSafe.AutoSize = $true; $chkSafe.Location = New-Object System.Drawing.Point(290, 14)
+    $btnAgain = New-Object System.Windows.Forms.Button; $btnAgain.Text = 'Check again'; $btnAgain.Size = New-Object System.Drawing.Size(110, 28); $btnAgain.Location = New-Object System.Drawing.Point(878, 10); $btnAgain.Anchor = 'Top,Right'
+    if ($ctx.Mode -ne 'discover') { $lDays.Visible = $false; $num.Visible = $false; $lDays2.Visible = $false }
+    $intro = New-Object System.Windows.Forms.Label; $intro.AutoSize = $false; $intro.UseMnemonic = $false; $intro.Location = New-Object System.Drawing.Point(12, 44); $intro.Size = New-Object System.Drawing.Size(976, 36); $intro.Anchor = 'Top,Left,Right'
+    $intro.Text = $(if ($ctx.Mode -eq 'discover') { 'Projects that are clean, on a remote and idle for a while, oldest first. Each one is checked against its remote in the background; only rows marked Safe or Review can be deleted. Select rows, then use Delete selected.' } else { 'Each selected project is checked against its remote. Rows marked Safe or Review can be deleted; Blocked rows say why they cannot.' })
+
+    $lv = New-Object System.Windows.Forms.ListView; $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.GridLines = $true; $lv.HideSelection = $false; $lv.MultiSelect = $true
+    $lv.Location = New-Object System.Drawing.Point(12, 84); $lv.Size = New-Object System.Drawing.Size(976, 270); $lv.Anchor = 'Top,Bottom,Left,Right'
+    foreach ($c in @(@('Project', 190), @('Last used', 90), @('Size', 80), @('Verdict', 90), @('Why', 500))) { [void]$lv.Columns.Add($c[0], $c[1]) }
+    $lv.Columns[2].TextAlign = 'Right'
+    $detail = New-Object System.Windows.Forms.TextBox; $detail.Multiline = $true; $detail.ReadOnly = $true; $detail.ScrollBars = 'Both'; $detail.WordWrap = $false
+    $detail.Location = New-Object System.Drawing.Point(12, 362); $detail.Size = New-Object System.Drawing.Size(976, 160); $detail.Anchor = 'Bottom,Left,Right'
+    $sum = New-Object System.Windows.Forms.Label; $sum.AutoSize = $false; $sum.AutoEllipsis = $true; $sum.UseMnemonic = $false; $sum.Location = New-Object System.Drawing.Point(12, 528); $sum.Size = New-Object System.Drawing.Size(976, 20); $sum.Anchor = 'Bottom,Left,Right'
+    $mkBtn = { param($t, $x, $w, $anchor) $b = New-Object System.Windows.Forms.Button; $b.Text = $t; $b.Size = New-Object System.Drawing.Size($w, 28); $b.Location = New-Object System.Drawing.Point($x, 554); $b.Anchor = $anchor; $b }
+    $bFolder = & $mkBtn 'Open folder' 12 100 'Bottom,Left'
+    $bCmd = & $mkBtn 'Command + evidence...' 118 160 'Bottom,Left'
+    $bIn = & $mkBtn "What's inside..." 284 120 'Bottom,Left'
+    $bFetch = & $mkBtn 'Fetch + check again' 410 150 'Bottom,Left'
+    $bDel = & $mkBtn 'Delete selected...' 770 130 'Bottom,Right'
+    $bClose = & $mkBtn 'Close' 906 82 'Bottom,Right'
+    $bClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $dlg.CancelButton = $bClose
+    $st = New-Object System.Windows.Forms.Label; $st.AutoSize = $false; $st.AutoEllipsis = $true; $st.UseMnemonic = $false; $st.Location = New-Object System.Drawing.Point(12, 590); $st.Size = New-Object System.Drawing.Size(976, 22); $st.Anchor = 'Bottom,Left,Right'
+    $dlg.Controls.AddRange(@($lDays, $num, $lDays2, $chkSafe, $btnAgain, $intro, $lv, $detail, $sum, $bFolder, $bCmd, $bIn, $bFetch, $bDel, $bClose, $st))
+    $tip = New-ThemedToolTip
+    $tip.SetToolTip($num, 'Only projects whose last commit, file change or Claude Code session is at least this many days old are listed (config: cleanupDays).')
+    $tip.SetToolTip($chkSafe, 'Hide the rows that cannot be deleted (Blocked), leaving Safe and Review rows.')
+    $tip.SetToolTip($btnAgain, 'Check every listed project again (read-only; asks each remote what it has).')
+    $tip.SetToolTip($bFolder, 'Open the first selected folder in File Explorer.')
+    $tip.SetToolTip($bCmd, 'The exact command that would delete each selected folder, how to restore it, every check, and the git commands run with what they printed. Deletes nothing.')
+    $tip.SetToolTip($bIn, 'How big each selected folder is and what is directly inside it. Deletes nothing.')
+    $tip.SetToolTip($bFetch, 'Run git fetch --prune in each selected folder (updates only its remote-tracking branches, no working files), then check again. Use it when a folder is blocked because the remote has newer commits.')
+    $tip.SetToolTip($bDel, 'Review and confirm deleting the selected Safe and Review folders. Nothing is deleted before that window.')
+
+    # One short status line (long text is cut; click for all of it), like the picker's.
+    $setStatus = {
+        param([string]$t)
+        $ctx.StatusFull = $t
+        $flat = ($t -replace '\s*[\r\n]+\s*', '  ').Trim(); if ($flat.Length -gt 400) { $flat = $flat.Substring(0, 400) + [string][char]0x2026 }
+        $st.Text = $flat
+    }.GetNewClosure()
+    $st.Add_Click({ if ($ctx.StatusFull.Length -gt 90) { & $Fn.ShowText $dlg 'Message' $ctx.StatusFull } }.GetNewClosure())
+
+    $verdictOf = {
+        param($path)
+        if ($ctx.Del.ContainsKey($path)) { return [string]$ctx.Del[$path].Label }
+        if ($ctx.Results.ContainsKey($path)) { return [string]$ctx.Results[$path].Verdict }
+        'Checking...'
+    }.GetNewClosure()
+    $whyOf = {
+        param($path)
+        if ($ctx.Del.ContainsKey($path) -and $ctx.Del[$path].Why) { return [string]$ctx.Del[$path].Why }
+        if ($ctx.Results.ContainsKey($path)) { return [string]$ctx.Results[$path].Summary }
+        'Asking git and the remote...'
+    }.GetNewClosure()
+
+    $showDetail = {
+        if ($lv.SelectedItems.Count -eq 0) { $detail.Text = ''; return }
+        $path = [string]$lv.SelectedItems[0].Tag
+        if (-not $ctx.Results.ContainsKey($path)) { $detail.Text = "$path`r`nStill checking..."; return }
+        $a = $ctx.Results[$path]
+        $t = "$($a.Path)`r`nVerdict: $($a.Verdict)`r`n`r`n"
+        foreach ($c in @($a.Checks)) {
+            $tag = switch ($c.State) { 'ok' { '[ ok  ]' } 'block' { '[BLOCK]' } 'warn' { '[warn ]' } default { '[info ]' } }
+            $t += "$tag $($c.Title): $($c.Detail)`r`n"
+        }
+        if ($a.DeleteCommand) { $t += "`r`nDelete command:  $($a.DeleteCommand)`r`n" }
+        if ($a.CloneCommand) { $t += "Restore with:    $($a.CloneCommand)`r`n" }
+        $detail.Text = $t; $detail.SelectionStart = 0; $detail.SelectionLength = 0
+    }.GetNewClosure()
+
+    $updateSummary = {
+        $ok = 0; $okBytes = [long]0; $blocked = 0; $checking = 0
+        foreach ($i in $lv.Items) {
+            $p = [string]$i.Tag
+            if ($ctx.Del.ContainsKey($p)) { continue }
+            if (-not $ctx.Results.ContainsKey($p)) { $checking++; continue }
+            $a = $ctx.Results[$p]
+            if ($a.Verdict -eq 'Blocked') { $blocked++ } else { $ok++; if ($null -ne $a.SizeBytes) { $okBytes += [long]$a.SizeBytes } }
+        }
+        $line = "Deletable: $ok folder(s), $(Format-Bytes $okBytes).   Blocked: $blocked.   Still checking: $checking."
+        if ($ctx.Hidden) { $line += "   Hidden because Claude Code used them recently: $($ctx.Hidden)." }
+        if ($ctx.Freed -gt 0) { $line += "   Freed so far: $(Format-Bytes $ctx.Freed)." }
+        $sum.Text = $line
+    }.GetNewClosure()
+
+    # Rebuild the list from the rows, the filters and the results so far. Keeps the selection.
+    $redraw = {
+        $keep = @(); foreach ($i in $lv.SelectedItems) { $keep += [string]$i.Tag }
+        if ($ctx.Themed) { $cField = [WoTheme]::Field; $cText = [WoTheme]::FieldFore; $cGood = [WoTheme]::OpenRow; $cWarn = [WoTheme]::Warn; $cErr = [WoTheme]::Error; $cHint = [WoTheme]::Hint }
+        else { $cField = [System.Drawing.SystemColors]::Window; $cText = [System.Drawing.SystemColors]::WindowText; $cGood = [System.Drawing.Color]::FromArgb(222, 245, 226); $cWarn = [System.Drawing.Color]::FromArgb(196, 98, 0); $cErr = [System.Drawing.Color]::Firebrick; $cHint = [System.Drawing.SystemColors]::GrayText }
+        $days = [int]$num.Value; $ctx.Hidden = 0
+        $lv.BeginUpdate(); $lv.Items.Clear()
+        foreach ($r in $ctx.AllRows) {
+            $p = [string]$r.Path
+            $done = $ctx.Del.ContainsKey($p)
+            if ($ctx.Mode -eq 'discover' -and -not $done -and -not (& $Fn.Candidate $r $days $Opts.Open)) { continue }
+            $a = $null; if ($ctx.Results.ContainsKey($p)) { $a = $ctx.Results[$p] }
+            if ($ctx.Mode -eq 'discover' -and $a -and -not $done -and $a.LastUsed -and (((Get-Date) - [datetime]$a.LastUsed).TotalDays -lt $days)) { $ctx.Hidden++; continue }
+            $v = & $verdictOf $p
+            if ($chkSafe.Checked -and -not $done -and $v -eq 'Blocked') { continue }
+            $used = ''; if ($a -and $a.LastUsed) { $used = ([datetime]$a.LastUsed).ToString('yyyy-MM-dd') } elseif ($r.LastActiveDt) { $used = $r.LastActiveDt.ToString('yyyy-MM-dd') }
+            $size = ''; if ($a -and $null -ne $a.SizeBytes) { $size = Format-Bytes $a.SizeBytes }
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$r.Name)
+            [void]$it.SubItems.Add($used); [void]$it.SubItems.Add($size); [void]$it.SubItems.Add($v); [void]$it.SubItems.Add((& $whyOf $p))
+            $it.Tag = $p; $it.UseItemStyleForSubItems = $false
+            foreach ($s in $it.SubItems) { $s.BackColor = $cField; $s.ForeColor = $cText }
+            switch -Regex ($v) {
+                '^(Safe|Deleted|Dry run)$' { $it.SubItems[3].BackColor = $cGood }
+                '^(Review|Deleting|Waiting|Verifying)' { $it.SubItems[3].ForeColor = $cWarn }
+                '^(Blocked|Failed|Skipped)$' { $it.SubItems[3].ForeColor = $cErr }
+                default { $it.SubItems[3].ForeColor = $cHint }
+            }
+            [void]$lv.Items.Add($it)
+            if ($keep -contains $p) { $it.Selected = $true }
+        }
+        $lv.EndUpdate()
+        & $updateSummary
+    }.GetNewClosure()
+    $ctx.Redraw = $redraw
+
+    # Start the read-only checks for these rows (all of them, or the selected ones with a fetch first).
+    $analysisOpts = @{ Parents = @($Opts.Parents); Folders = @($Opts.Folders); AppPaths = @($Opts.AppPaths); Open = @($Opts.Open); RefIndex = $Opts.RefIndex; Online = $true; Measure = $true; Fetch = $false }
+    $checkTimer = New-Object System.Windows.Forms.Timer; $checkTimer.Interval = 300
+    $startChecks = {
+        param($rowsToCheck, [bool]$fetch)
+        if ($ctx.Task) { & $Fn.Stop $ctx.Task; $ctx.Task = $null }
+        $o = @{}; foreach ($k in $analysisOpts.Keys) { $o[$k] = $analysisOpts[$k] }; $o.Fetch = $fetch; if ($Fn.Running) { try { $o.Open = @(& $Fn.Running) } catch { } }   # tabs closed since the window opened must not keep a folder blocked
+        $items = @(); foreach ($r in @($rowsToCheck)) { $ctx.Results.Remove([string]$r.Path); $items += @{ Key = [string]$r.Path; Args = (& $Fn.Args $r $o) } }
+        if (-not $items.Count) { & $redraw; return }
+        $ctx.Task = & $Fn.StartAnalysis $items 4
+        $checkTimer.Start(); & $setStatus "Checking $($items.Count) project(s) against their remotes..."
+        & $redraw
+    }.GetNewClosure()
+    $checkTimer.Add_Tick({
+        if (-not $ctx.Task) { $checkTimer.Stop(); return }
+        $got = @(& $Fn.Receive $ctx.Task)
+        if ($got.Count) {
+            foreach ($g in $got) { $ctx.Results[[string]$g.Key] = $g.Result }
+            & $redraw; & $showDetail
+        }
+        if ($ctx.Task.AllDone) { $ctx.Task = $null; $checkTimer.Stop(); $left = $lv.Items.Count; & $setStatus "Checked. $left project(s) listed." }
+    }.GetNewClosure())
+
+    # Deleting: each confirmed folder is checked once more right now, then removed by its own cmd.exe process, a few at a time.
+    $delTimer = New-Object System.Windows.Forms.Timer; $delTimer.Interval = 400
+    $finishDelete = {
+        $busy = 0; foreach ($d in $ctx.Del.Values) { if ($d.Stage -in 'queued', 'verifying', 'deleting') { $busy++ } }
+        $ctx.Active = $busy
+        if ($busy -eq 0) {
+            $delTimer.Stop(); $bDel.Enabled = $true; $btnAgain.Enabled = $true; $bFetch.Enabled = $true
+            $nd = $ctx.Deleted.Count; $nf = 0; $ns = 0; foreach ($d in $ctx.Del.Values) { if ($d.Stage -eq 'failed') { $nf++ } elseif ($d.Stage -eq 'skipped') { $ns++ } }
+            & $setStatus "Finished. Deleted $nd folder(s), freed $(Format-Bytes $ctx.Freed). Skipped: $ns. Failed: $nf. Each deletion and its restore command is in the log (Settings > Open the log)."
+        }
+    }.GetNewClosure()
+    $delTimer.Add_Tick({
+        $sig0 = (@($ctx.Del.Keys | Sort-Object | ForEach-Object { $ctx.Del[$_].Stage + $ctx.Del[$_].Label }) -join '|')
+        $running = 0; foreach ($d in $ctx.Del.Values) { if ($d.Stage -in 'verifying', 'deleting') { $running++ } }
+        # start more while there is room
+        while ($running -lt $ctx.Parallel -and $ctx.Queue.Count -gt 0) {
+            $p = [string]$ctx.Queue[0]; $ctx.Queue.RemoveAt(0); $d = $ctx.Del[$p]
+            $row = $ctx.AllRows | Where-Object { [string]$_.Path -eq $p } | Select-Object -First 1
+            $o = @{}; foreach ($k in $analysisOpts.Keys) { $o[$k] = $analysisOpts[$k] }; $o.Measure = $false; $o.Fetch = $false; $o.ProbeLock = $true; if ($Fn.Running) { try { $o.Open = @(& $Fn.Running) } catch { } }
+            $d.Task = & $Fn.StartAnalysis @(@{ Key = $p; Args = (& $Fn.Args $row $o) }) 1
+            $d.Stage = 'verifying'; $d.Label = 'Verifying...'; $d.Why = 'Checking against the remote once more before deleting...'; $running++
+        }
+        foreach ($p in @($ctx.Del.Keys)) {
+            $d = $ctx.Del[$p]
+            if ($d.Stage -eq 'verifying') {
+                $got = @(& $Fn.Receive $d.Task)
+                if (-not $got.Count) { continue }
+                $a = $got[0].Result; $d.Task = $null
+                $new = @($a.Warnings | Where-Object { $d.Accepted -notcontains $_ })
+                if ($a.Verdict -eq 'Blocked') { $d.Stage = 'skipped'; $d.Label = 'Skipped'; $d.Why = 'It changed since you confirmed: ' + $a.Summary; & $Fn.Log "Skipped deleting ${p}: $($a.Summary)" }
+                elseif ($new.Count) { $d.Stage = 'skipped'; $d.Label = 'Skipped'; $d.Why = 'New warning since you confirmed: ' + $new[0]; & $Fn.Log "Skipped deleting ${p}: $($new[0])" }
+                elseif ($ctx.DryRun) { $d.Stage = 'done'; $d.Label = 'Dry run'; $d.Why = 'Would run: ' + $a.DeleteCommand; & $Fn.Log "Dry run, would delete ${p}: $($a.DeleteCommand)" }
+                else {
+                    try {
+                        $d.Proc = & $Fn.Delete $p; $d.Stage = 'deleting'; $d.Label = 'Deleting...'; $d.Why = $a.DeleteCommand; $d.Cmd = $a.DeleteCommand
+                        & $Fn.Log "Deleting ${p}: $($a.DeleteCommand)   ($(if ($a.CloneCommand) { "remote $($a.Remote); restore with: $($a.CloneCommand)" } else { "NO REMOTE: only copy, cannot be restored" }))"
+                    } catch { $d.Stage = 'failed'; $d.Label = 'Failed'; $d.Why = "Could not start: $($_.Exception.Message)"; & $Fn.Log "Could not start deleting ${p}: $_" }
+                }
+            }
+            elseif ($d.Stage -eq 'deleting' -and $d.Proc.Proc.HasExited) {
+                if (-not (Test-Path -LiteralPath $p)) {
+                    $d.Stage = 'done'; $d.Label = 'Deleted'; $d.Why = "Freed $(Format-Bytes $d.Size)."; [void]$ctx.Deleted.Add($p); $ctx.Freed += [long]$d.Size
+                    & $Fn.Log "Deleted $p ($(Format-Bytes $d.Size))."
+                } else {
+                    $left = 0; try { $left = @(Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue).Count } catch { }
+                    $msg = ''; try { $msg = ([string]$d.Proc.Err.Result).Trim() } catch { }
+                    $d.Stage = 'failed'; $d.Label = 'Failed'; $d.Why = "Some of it is still there ($left item(s) at the top; something may be using it). $msg"
+                    & $Fn.Log "Deleting $p did not finish: $($d.Why)"
+                }
+            }
+        }
+        & $finishDelete
+        $sig1 = (@($ctx.Del.Keys | Sort-Object | ForEach-Object { $ctx.Del[$_].Stage + $ctx.Del[$_].Label }) -join '|')
+        if ($sig1 -ne $sig0) { & $redraw }
+    }.GetNewClosure())
+
+    $selectedResults = { @($lv.SelectedItems | ForEach-Object { $p = [string]$_.Tag; if ($ctx.Results.ContainsKey($p)) { $ctx.Results[$p] } }) }.GetNewClosure()
+    $lv.Add_SelectedIndexChanged({ & $showDetail }.GetNewClosure())
+    $num.Add_ValueChanged({ & $redraw; & $setStatus 'Showing projects idle for at least that many days.' }.GetNewClosure())
+    $chkSafe.Add_CheckedChanged({ & $redraw }.GetNewClosure())
+    $btnAgain.Add_Click({
+        $rowsNow = @($ctx.AllRows | Where-Object { $ctx.Mode -ne 'discover' -or (& $Fn.Candidate $_ ([int]$num.Value) $Opts.Open) })
+        & $startChecks $rowsNow $false
+    }.GetNewClosure())
+    $bFolder.Add_Click({ $r = @(& $selectedResults)[0]; if ($r) { try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $r.Path + '"') } catch { } } else { & $setStatus 'Select a project first.' } }.GetNewClosure())
+    $bIn.Add_Click({
+        $rs = @(& $selectedResults); if (-not $rs.Count) { & $setStatus 'Select a project first.'; return }
+        & $Fn.ShowText $dlg "What's inside" ((@($rs | ForEach-Object { & $Fn.Preview $_ })) -join "`r`n------------------------------------------------------------`r`n")
+    }.GetNewClosure())
+    $bCmd.Add_Click({
+        $rs = @(& $selectedResults); if (-not $rs.Count) { & $setStatus 'Select a project first.'; return }
+        $t = "Nothing here has been run. Copy any command into a terminal to run it yourself.`r`n"
+        foreach ($a in $rs) {
+            $t += "`r`n==== $($a.Path)  ($($a.Verdict)) ====`r`n"
+            if ($a.DeleteCommand) { $t += "Delete command (this exact text is what runs):`r`n  $($a.DeleteCommand)`r`n" } else { $t += "No delete command: this folder cannot be deleted from here.`r`n" }
+            if ($a.CloneCommand) { $t += "To get it back afterwards:`r`n  $($a.CloneCommand)`r`n" }
+            $t += "`r`nChecks:`r`n"
+            foreach ($c in @($a.Checks)) { $t += "  [$($c.State)] $($c.Title): $($c.Detail)`r`n" }
+            $t += "`r`nGit commands that were run to check it, and their output:`r`n$($a.Evidence)`r`n"
+        }
+        & $Fn.ShowText $dlg 'Command and evidence' $t
+    }.GetNewClosure())
+    $bFetch.Add_Click({
+        $rs = @(& $selectedResults); if (-not $rs.Count) { & $setStatus 'Select a project first.'; return }
+        $q = "Run 'git fetch --prune' in $($rs.Count) selected folder(s)?`n`nIt only updates each repository's remote-tracking branches from its remote (no files in the working folder change), then the checks run again. Use it when a folder is blocked because the remote has newer commits than this clone."
+        if ([System.Windows.Forms.MessageBox]::Show($dlg, $q, 'Fetch from remote', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        $paths = @($rs | ForEach-Object { [string]$_.Path })
+        & $startChecks @($ctx.AllRows | Where-Object { $paths -contains [string]$_.Path }) $true
+    }.GetNewClosure())
+    $bDel.Add_Click({
+        $rs = @(& $selectedResults)
+        if (-not $rs.Count) { & $setStatus 'Select the projects to delete first.'; return }
+        $ok = @($rs | Where-Object { $_.Verdict -eq 'Safe' -or $_.Verdict -eq 'Review' })
+        $bad = @($rs | Where-Object { $_.Verdict -ne 'Safe' -and $_.Verdict -ne 'Review' })
+        if (-not $ok.Count) { [void][System.Windows.Forms.MessageBox]::Show($dlg, ("None of the selected projects can be deleted:`n`n" + (($bad | Select-Object -First 6 | ForEach-Object { $_.Name + ': ' + $_.Summary }) -join "`n")), 'Delete local copies', 'OK', 'Information'); return }
+        if ($bad.Count) {
+            $q = "$($bad.Count) of the selected project(s) cannot be deleted and are left out:`n`n" + (($bad | Select-Object -First 6 | ForEach-Object { $_.Name + ': ' + $_.Summary }) -join "`n") + "`n`nContinue with the other $($ok.Count)?"
+            if ([System.Windows.Forms.MessageBox]::Show($dlg, $q, 'Delete local copies', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        }
+        $answer = @(& $Fn.Confirm $dlg $ok $Fn $ctx.Parallel $ctx.DryRun)   # only an explicit $true as the last output goes ahead; anything else is Cancel
+        if (-not $answer.Count -or $answer[-1] -isnot [bool] -or $answer[-1] -ne $true) { & $setStatus 'Cancelled. Nothing was deleted.'; return }
+        foreach ($a in $ok) {
+            $p = [string]$a.Path
+            $ctx.Del[$p] = @{ Stage = 'queued'; Label = 'Waiting...'; Why = 'Waiting for a free slot.'; Task = $null; Proc = $null; Size = $(if ($null -ne $a.SizeBytes) { [long]$a.SizeBytes } else { [long]0 }); Accepted = @($a.Warnings) }
+            [void]$ctx.Queue.Add($p)
+        }
+        $bDel.Enabled = $false; $btnAgain.Enabled = $false; $bFetch.Enabled = $false
+        & $setStatus "Deleting $($ok.Count) folder(s) in the background, up to $($ctx.Parallel) at a time. You can keep using this window."
+        $delTimer.Start(); & $redraw
+    }.GetNewClosure())
+    $dlg.Add_FormClosing({
+        param($s, $e)
+        if ($ctx.Active -gt 0) {
+            $q = "$($ctx.Active) folder(s) are still being deleted. Closing this window does not stop a deletion that already started; folders still waiting will not be deleted.`n`nClose anyway?"
+            if ([System.Windows.Forms.MessageBox]::Show($dlg, $q, 'Delete local copies', 'YesNo', 'Warning') -ne [System.Windows.Forms.DialogResult]::Yes) { $e.Cancel = $true; return }
+            $ctx.Queue.Clear()
+        }
+        $checkTimer.Stop(); if ($ctx.Task) { & $Fn.Stop $ctx.Task; $ctx.Task = $null }
+        foreach ($d in $ctx.Del.Values) { if ($d.Task) { & $Fn.Stop $d.Task } }
+    }.GetNewClosure())
+
+    $dlg.Add_Shown({
+        $rowsNow = @($ctx.AllRows | Where-Object { $ctx.Mode -ne 'discover' -or (& $Fn.Candidate $_ ([int]$num.Value) $Opts.Open) })
+        if (-not $rowsNow.Count) { & $redraw; & $setStatus $(if ($ctx.Mode -eq 'discover') { "No project qualifies yet: none is a clean, pushed git repository idle for $([int]$num.Value) day(s) or more. Lower the number of days to look further." } else { 'Nothing to check.' }); return }
+        & $startChecks $rowsNow $false
+        if ($lv.Items.Count -and $ctx.Mode -ne 'discover') { $lv.Items[0].Selected = $true }
+    }.GetNewClosure())
+    [void]$dlg.ShowDialog($OwnerForm)
+    $checkTimer.Dispose(); $delTimer.Dispose(); $dlg.Dispose()
+    @{ Deleted = @($ctx.Deleted); Freed = [long]$ctx.Freed }
+}
+
+# Opens the cleanup window for the picker (Mode 'selected': the rows you right-clicked; 'discover': candidates among every row). $CleanupFn is built in the main flow.
+function Invoke-PickerCleanup($OwnerForm, $PickRows, [string]$Mode, [string[]]$OpenNames) {
+    $all = @($script:rows | ForEach-Object { [string]$_.Path })
+    $opts = @{
+        Mode = $Mode; Days = $(if ($Mode -eq 'discover') { [int]$cfg.cleanupDays } else { 0 }); Parallel = [Math]::Max(1, [Math]::Min(8, [int]$cfg.cleanupParallel))
+        Open = @($OpenNames); Parents = @($Roots); Folders = @($ExtraProjects); AppPaths = @($PSScriptRoot, $ConfigDir)
+        RefIndex = (Get-ClaudeRefIndex $all); DryRun = [bool]$DryRun
+    }
+    Initialize-DiskType
+    Show-CleanupDialog $OwnerForm $PickRows $opts $script:CleanupFn
+}
+
 # Picker side of a Git menu action: confirm, run, then refresh the row's git info in place.
 # $Row is the picker's row object (shared with the list), so updating it updates the picker.
 function Invoke-PickerGitOp([string]$Op, $Row, $OwnerForm, [string]$PresetOwner = '') {
@@ -1446,6 +1858,423 @@ function Start-InstallUpdate($Info) {
     [void]$ps.AddScript("function Install-Update {`n" + ${function:Install-Update}.ToString() + "`n}`nInstall-Update `$args[0] `$args[1] `$args[2] `$args[3]")
     [void]$ps.AddArgument($Info).AddArgument($PSScriptRoot).AddArgument($ConfigDir).AddArgument($AppVersion)
     @{ PS = $ps; Handle = $ps.BeginInvoke() }
+}
+
+# ---------------------------------------------------------------- free up space: delete the local copy of a project that is safe on its remote
+# Behind right-click > Delete local copy..., Settings > Free up space... and -CleanupScan. Get-CleanupAssessment decides what is safe; the dialogs only
+# show its answer. Hard blockers have no override. The only deletion is the one command Get-CleanupDeleteCommand builds (the string the confirm dialog
+# shows is the string that runs), started by Start-CleanupDelete for a folder that was re-assessed moments before. The assessment functions run in
+# background runspaces (Start-CleanupAnalysis), so each one used there has to be in that function's $fns list.
+
+# Counts what is in a folder without following links (junctions and symlinks are counted, never entered): bytes, files, links, nested git repositories
+# (a ".git" below the top folder outside node_modules, whose own commits would not be checked) and a size per top-level entry.
+function Initialize-DiskType {
+    if ('WoDisk' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.IO;
+public static class WoDisk {
+  public class Info {
+    public long Bytes; public long Files; public long Dirs; public int Links; public int Errors;
+    public List<string> NestedGit = new List<string>();
+    public Dictionary<string, long[]> Top = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+  }
+  static void AddTop(Info r, string top, long bytes, long files) {
+    long[] t; if (!r.Top.TryGetValue(top, out t)) { t = new long[2]; r.Top[top] = t; }
+    t[0] += bytes; t[1] += files;
+  }
+  public static Info Measure(string root) {
+    Info r = new Info();
+    string rootNorm = root.TrimEnd('\\');
+    Stack<KeyValuePair<string, string>> todo = new Stack<KeyValuePair<string, string>>();
+    todo.Push(new KeyValuePair<string, string>(rootNorm, ""));
+    while (todo.Count > 0) {
+      KeyValuePair<string, string> cur = todo.Pop();
+      bool isRoot = string.Equals(cur.Key, rootNorm, StringComparison.OrdinalIgnoreCase);
+      try {
+        DirectoryInfo di = new DirectoryInfo(cur.Key);
+        foreach (FileSystemInfo fi in di.EnumerateFileSystemInfos()) {
+          string tn = isRoot ? fi.Name : cur.Value;
+          FileAttributes a = fi.Attributes;
+          if ((a & FileAttributes.ReparsePoint) != 0) { r.Links++; if (isRoot) AddTop(r, tn, 0, 0); continue; }
+          if (!isRoot && fi.Name == ".git" && r.NestedGit.Count < 20 && cur.Key.IndexOf("\\node_modules\\", StringComparison.OrdinalIgnoreCase) < 0) r.NestedGit.Add(cur.Key);
+          if ((a & FileAttributes.Directory) != 0) { r.Dirs++; AddTop(r, tn, 0, 0); todo.Push(new KeyValuePair<string, string>(fi.FullName, tn)); }
+          else {
+            long len = 0; try { len = ((FileInfo)fi).Length; } catch (Exception) { r.Errors++; }
+            r.Files++; r.Bytes += len; AddTop(r, tn, len, 1);
+          }
+        }
+      } catch (Exception) { r.Errors++; }
+    }
+    return r;
+  }
+}
+'@
+}
+
+# \\?\ form of a path: lifts the 260-character limit (deep node_modules trees), which cmd's rmdir otherwise reports as success while leaving files behind.
+function ConvertTo-LongPath([string]$p) {
+    if ($p.StartsWith('\\?\')) { return $p }
+    if ($p.StartsWith('\\')) { return '\\?\UNC\' + $p.Substring(2) }
+    '\\?\' + $p
+}
+
+function Format-Bytes([double]$b) {
+    if ($b -ge 1GB) { return ('{0:N1} GB' -f ($b / 1GB)) }
+    if ($b -ge 1MB) { return ('{0:N0} MB' -f ($b / 1MB)) }
+    if ($b -ge 1KB) { return ('{0:N0} KB' -f ($b / 1KB)) }
+    '{0:N0} B' -f $b
+}
+
+# Runs git in $Dir without a window, never prompts for credentials, never waits longer than $TimeoutSec. Returns { Code; Out; Err; TimedOut }.
+function Invoke-GitCapture([string]$Dir, [string[]]$GitArgs, [int]$TimeoutSec = 30, [string]$InputText = $null) {
+    $q = { param([string]$s) $t = ($s -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1'; '"' + $t + '"' }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'git'
+    $psi.Arguments = ((@('--no-optional-locks', '-C', $Dir, '-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false') + @($GitArgs) | ForEach-Object { & $q ([string]$_) }) -join ' ')
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.RedirectStandardInput = ($null -ne $InputText)
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $psi.EnvironmentVariables['GIT_TERMINAL_PROMPT'] = '0'; $psi.EnvironmentVariables['GCM_INTERACTIVE'] = 'never'
+    try { $p = [System.Diagnostics.Process]::Start($psi) } catch { return [pscustomobject]@{ Code = -1; Out = ''; Err = "could not start git: $($_.Exception.Message)"; TimedOut = $false } }
+    if ($null -ne $InputText) { try { $p.StandardInput.Write($InputText); $p.StandardInput.Close() } catch { } }
+    $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+        try { $p.Kill() } catch { }
+        return [pscustomobject]@{ Code = -1; Out = ''; Err = "timed out after $TimeoutSec seconds"; TimedOut = $true }
+    }
+    $p.WaitForExit()
+    [pscustomobject]@{ Code = $p.ExitCode; Out = [string]$o.Result; Err = [string]$e.Result; TimedOut = $false }
+}
+
+# When Claude Code last worked in a folder: the newest session file under ~\.claude\projects\<path with non-alphanumerics -> '-'>. $null if none.
+function Get-ClaudeLastUsed([string]$Full) {
+    try {
+        $d = Join-Path (Join-Path $env:USERPROFILE '.claude\projects') ($Full -replace '[^A-Za-z0-9]', '-')
+        if (-not (Test-Path -LiteralPath $d -PathType Container)) { return $null }
+        $f = Get-ChildItem -LiteralPath $d -Filter '*.jsonl' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($f) { return $f.LastWriteTime }
+    } catch { }
+    $null
+}
+
+# Where Claude Code (and the projects) refer to folders by path: local-folder marketplaces, hooks and other settings. Built once per scan on the
+# calling thread (a few small files), then handed to the assessments. Text is stored with JSON escaping removed so a path can be searched for plainly.
+function Get-ClaudeRefIndex([string[]]$ProjectDirs) {
+    $norm = { param($t) ([string]$t -replace '\\\\', '\') -replace '/', '\' }
+    $cl = Join-Path $env:USERPROFILE '.claude'
+    $idx = @{ Marketplaces = @(); Files = @() }
+    $byMarket = @{}
+    try {
+        $ip = Get-Content -LiteralPath (Join-Path $cl 'plugins\installed_plugins.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+        foreach ($p in $ip.plugins.PSObject.Properties) {
+            $parts = $p.Name -split '@', 2
+            if ($parts.Count -eq 2) { if (-not $byMarket.ContainsKey($parts[1])) { $byMarket[$parts[1]] = @() }; $byMarket[$parts[1]] += $parts[0] }
+        }
+    } catch { }
+    try {
+        $km = Get-Content -LiteralPath (Join-Path $cl 'plugins\known_marketplaces.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+        foreach ($m in $km.PSObject.Properties) {
+            $paths = @()
+            if ($m.Value.installLocation) { $paths += [string]$m.Value.installLocation }
+            if ($m.Value.source -and $m.Value.source.path) { $paths += [string]$m.Value.source.path }
+            $idx.Marketplaces += [pscustomobject]@{ Name = $m.Name; Paths = @($paths | ForEach-Object { (& $norm $_).TrimEnd('\') }); Plugins = @($byMarket[$m.Name] | Where-Object { $_ }) }
+        }
+    } catch { }
+    $files = @(@{ Owner = ''; Label = '~\.claude\settings.json'; File = (Join-Path $cl 'settings.json') }, @{ Owner = ''; Label = '~\.claude\settings.local.json'; File = (Join-Path $cl 'settings.local.json') })
+    foreach ($d in @($ProjectDirs)) {
+        foreach ($rel in '.claude\settings.json', '.claude\settings.local.json', '.mcp.json') { $files += @{ Owner = [string]$d; Label = ((Split-Path -Leaf $d) + '\' + $rel); File = (Join-Path $d $rel) } }
+    }
+    foreach ($f in $files) {
+        try {
+            if (-not (Test-Path -LiteralPath $f.File -PathType Leaf)) { continue }
+            if ((Get-Item -LiteralPath $f.File).Length -gt 1MB) { continue }
+            $idx.Files += [pscustomobject]@{ Owner = $f.Owner; Label = $f.Label; Text = (& $norm (Get-Content -LiteralPath $f.File -Raw -ErrorAction Stop)) }
+        } catch { }
+    }
+    $idx
+}
+
+# What refers to $Full: marketplaces installed from it, and settings files (Claude Code's, other projects') that mention its path. One string each.
+function Find-ClaudeRefs($Index, [string]$Full) {
+    $out = @()
+    if (-not $Index) { return $out }
+    $f = $Full.TrimEnd('\')
+    foreach ($m in @($Index.Marketplaces)) {
+        $hit = $false
+        foreach ($p in @($m.Paths)) { if ($p -and ($p -ieq $f -or $p.StartsWith($f + '\', [StringComparison]::OrdinalIgnoreCase))) { $hit = $true } }
+        if (-not $hit) { continue }
+        $pl = @($m.Plugins | Where-Object { $_ })
+        $with = ''; if ($pl.Count) { $with = " (plugins from it: $($pl -join ', '))" }
+        $out += "Claude Code marketplace '$($m.Name)' is installed from this folder$with. Deleting it breaks updating and reinstalling those plugins; remove the marketplace first (/plugin marketplace remove $($m.Name))."
+    }
+    $rx = New-Object System.Text.RegularExpressions.Regex(([regex]::Escape($f) + '(?![A-Za-z0-9._-])'), 'IgnoreCase')
+    foreach ($e in @($Index.Files)) {
+        if ($e.Owner -and ([string]$e.Owner).TrimEnd('\') -ieq $f) { continue }
+        if ($rx.IsMatch([string]$e.Text)) { $out += "$($e.Label) refers to this folder's path." }
+    }
+    $out
+}
+
+# The deletion command, as ONE definition: the confirm dialog shows Display and Start-CleanupDelete runs File + Arguments. cmd's rmdir removes a
+# junction or symlink inside the folder as a link (what it points to is untouched) and copes with read-only files; Remove-Item -Recurse in Windows
+# PowerShell 5.1 is unreliable with both. Its exit code cannot be trusted, so the caller checks that the folder is gone.
+function Get-CleanupDeleteCommand([string]$Path) {
+    $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    $arg = '/d /c rmdir /s /q "' + (ConvertTo-LongPath $Path) + '"'
+    [pscustomobject]@{ File = $cmd; Arguments = $arg; Display = 'cmd.exe ' + $arg }
+}
+
+# Decides whether the local copy of $Dir can be deleted without losing anything that is not on its remote. Pure: reads the folder and asks the remote
+# (read-only `git ls-remote`; -Fetch also runs `git fetch`), changes nothing. Returns Verdict Safe | Review (warnings to accept) | Blocked (no override),
+# the Checks behind it, the git output (Evidence), and, for a folder that is allowed to be deleted at all, size and commands.
+function Get-CleanupAssessment {
+    param([string]$Dir, [string[]]$AllowedParents = @(), [string[]]$AllowedFolders = @(), [string[]]$AppPaths = @(), [bool]$IsOpen = $false, $RefIndex = $null,
+          $LastActive = $null, [bool]$Online = $true, [bool]$Fetch = $false, [bool]$Measure = $true, [bool]$ProbeLock = $false)
+    $checks = New-Object System.Collections.ArrayList
+    $ev = New-Object System.Text.StringBuilder
+    $mask = { param([string]$s) [regex]::Replace($s, '(?<=://)[^/@\s]+@', '') }   # user:token@ in a remote URL never reaches the screen or the log
+    $add = { param([string]$s, [string]$t, [string]$d) [void]$checks.Add([pscustomobject]@{ State = $s; Title = $t; Detail = (& $mask $d) }) }
+    $full = $Dir; try { $full = [System.IO.Path]::GetFullPath($Dir).TrimEnd('\') } catch { }
+    $res = [pscustomobject]@{ Path = $full; Name = (Split-Path -Leaf $full); Verdict = 'Blocked'; Summary = ''; Blockers = @(); Warnings = @(); Checks = @(); Evidence = ''
+        SizeBytes = $null; FileCount = $null; Top = @(); LastUsed = $null; Remote = ''; RemoteName = ''; DeleteCommand = ''; CloneCommand = ''; Links = 0; Allowed = $false; OnlyCopy = $false }
+    $nz = { param($p) try { ([System.IO.Path]::GetFullPath([string]$p)).TrimEnd('\') } catch { ([string]$p).TrimEnd('\') } }
+    $git = {
+        param([string[]]$a, [int]$t = 30, [string]$in = $null)
+        $r = Invoke-GitCapture $full $a $t $in
+        [void]$ev.AppendLine('> git ' + (& $mask ($a -join ' ')))
+        $txt = ($r.Out.TrimEnd() + $(if ($r.Err.Trim()) { "`n" + $r.Err.TrimEnd() } else { '' })).Trim()
+        if ($txt) { $ls = @($txt -split "\r?\n"); foreach ($l in ($ls | Select-Object -First 30)) { [void]$ev.AppendLine('  ' + (& $mask $l)) }; if ($ls.Count -gt 30) { [void]$ev.AppendLine("  ... ($($ls.Count - 30) more lines)") } }
+        [void]$ev.AppendLine("  (exit $($r.Code))")
+        $r
+    }
+    $finish = {
+        $blk = @($checks | Where-Object { $_.State -eq 'block' }); $wrn = @($checks | Where-Object { $_.State -eq 'warn' })
+        $res.Checks = @($checks); $res.Evidence = $ev.ToString()
+        $res.Blockers = @($blk | ForEach-Object { $_.Title + ': ' + $_.Detail }); $res.Warnings = @($wrn | ForEach-Object { $_.Title + ': ' + $_.Detail })
+        $res.Verdict = $(if ($blk.Count) { 'Blocked' } elseif ($wrn.Count) { 'Review' } else { 'Safe' })
+        $res.Summary = $(if ($blk.Count) { [string]$blk[0].Title + ': ' + [string]$blk[0].Detail } elseif ($wrn.Count) { [string]$wrn[0].Title + ': ' + [string]$wrn[0].Detail } else { "All of it is on $($res.RemoteName)." })
+        $res.Summary = (($res.Summary -split "\r?\n")[0])
+        if ($res.Allowed -and $res.Verdict -ne 'Blocked') { $c = Get-CleanupDeleteCommand $full; $res.DeleteCommand = $c.Display }
+        $res
+    }
+
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) { & $add 'block' 'Folder' 'It does not exist (already deleted?).'; return (& $finish) }
+
+    # 1. Is this a folder we are willing to delete at all?
+    $pathOk = $true
+    $item = Get-Item -LiteralPath $full -Force
+    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { & $add 'block' 'Location' 'The folder is a link (junction or symlink); it is not deleted from here.'; $pathOk = $false }
+    $parent = ''; try { $parent = (Split-Path -Parent $full).TrimEnd('\') } catch { }
+    $inList = $false
+    foreach ($p in @($AllowedParents)) { if ($p -and (& $nz $p) -ieq $parent) { $inList = $true } }
+    foreach ($p in @($AllowedFolders)) { if ($p -and (& $nz $p) -ieq $full) { $inList = $true } }
+    if (-not $inList) { & $add 'block' 'Location' 'It is not directly inside one of your projects folders, so it is not touched from here.'; $pathOk = $false }
+    foreach ($p in (@($env:USERPROFILE, [Environment]::CurrentDirectory) + @($AppPaths))) {
+        if (-not $p) { continue }
+        $pp = & $nz $p
+        if ($pp -ieq $full -or $pp.StartsWith($full + '\', [StringComparison]::OrdinalIgnoreCase)) { & $add 'block' 'Location' "It holds $pp (your profile, this app or its settings, or the picker's working folder)."; $pathOk = $false; break }
+    }
+    if ($full -match '%') { & $add 'block' 'Location' 'The path contains a % sign, which cmd.exe would expand inside the delete command.'; $pathOk = $false }
+    if ($pathOk) { & $add 'ok' 'Location' "Directly inside a projects folder ($parent)." }
+    $res.Allowed = $pathOk
+    if ($IsOpen) { & $add 'block' 'In use' 'It has an open terminal tab (cc: or sh:). Close its windows first.' } else { & $add 'ok' 'In use' 'No open terminal tab.' }
+
+    # 2. Git: a repository with a remote to restore it from.
+    $gitDir = Join-Path $full '.git'
+    $isRepo = Test-Path -LiteralPath $gitDir -PathType Container
+    $remoteName = ''; $remoteUrl = ''
+    if (-not $isRepo) {
+        if (Test-Path -LiteralPath $gitDir) { & $add 'block' 'Repository' 'This is a linked worktree or submodule (.git is a file); its real repository is elsewhere.' }
+        else { & $add 'block' 'Repository' 'Not a git repository: there is no remote copy to restore it from.' }
+    } else {
+        $rc = & $git @('config', '--get-regexp', '^remote\..+\.url$')
+        $remotes = [ordered]@{}
+        foreach ($l in @($rc.Out -split "\r?\n")) { if ($l -match '^remote\.(.+)\.url\s+(.+)$') { $remotes[$Matches[1]] = $Matches[2].Trim() } }
+        if (-not $remotes.Count) {
+            # Not a blocker: you may want to throw a scratch project away. It is a warning you must accept, because nothing can bring the folder back.
+            $res.OnlyCopy = $true
+            & $add 'warn' 'Only copy' 'No remote is configured, so this folder is the ONLY copy: its commits, branches and files exist nowhere else. Deleting it cannot be undone and there is no command to restore it.'
+        }
+        else {
+            $remoteName = $(if ($remotes.Contains('origin')) { 'origin' } else { @($remotes.Keys)[0] }); $remoteUrl = & $mask ([string]$remotes[$remoteName])
+            $res.RemoteName = $remoteName; $res.Remote = $remoteUrl
+            $localRemote = $null
+            if ($remoteUrl -match '^file:///(.+)$') { $localRemote = ($Matches[1] -replace '/', '\') } elseif ($remoteUrl -match '^([A-Za-z]:[\\/]|\\\\)') { $localRemote = $remoteUrl -replace '/', '\' }
+            if ($localRemote -and (((& $nz $localRemote) -ieq $full) -or (& $nz $localRemote).StartsWith($full + '\', [StringComparison]::OrdinalIgnoreCase))) {
+                & $add 'block' 'Remote' "The remote '$remoteName' is a folder inside this one ($remoteUrl); deleting would delete the 'remote' too."
+            } else { & $add 'ok' 'Remote' "$remoteName = $remoteUrl" }
+        }
+        # worktrees, stashes, changes
+        $wt = & $git @('worktree', 'list', '--porcelain')
+        $others = @($wt.Out -split "\r?\n" | Where-Object { $_ -like 'worktree *' } | ForEach-Object { $_.Substring(9) } | Where-Object { (& $nz $_) -ine $full })
+        if ($others.Count) { & $add 'block' 'Worktrees' ("It has other checked-out worktrees (their work is not checked here): " + ($others -join '; ')) } else { & $add 'ok' 'Worktrees' 'No other worktrees.' }
+        $sh = & $git @('stash', 'list')
+        $stashes = @($sh.Out -split "\r?\n" | Where-Object { $_ })
+        if ($stashes.Count) { & $add 'block' 'Stashes' "$($stashes.Count) stashed change(s) exist only here (git stash list)." } else { & $add 'ok' 'Stashes' 'No stashes.' }
+        $st = & $git @('status', '--porcelain=v1')
+        $changes = @($st.Out -split "\r?\n" | Where-Object { $_ })
+        if ($st.Code -ne 0) { & $add 'block' 'Working tree' ("git status failed: " + $st.Err.Trim()) }
+        elseif ($changes.Count) { & $add 'block' 'Working tree' ("$($changes.Count) uncommitted or untracked change(s), for example: " + (($changes | Select-Object -First 4) -join ' | ')) }
+        else { & $add 'ok' 'Working tree' 'Clean: nothing uncommitted or untracked.' }
+
+        if ($remoteName) {
+            if ($Fetch) {
+                $fr = & $git @('fetch', '--prune', '--quiet', $remoteName) 120
+                if ($fr.Code -ne 0) { & $add 'block' 'Fetch' ("git fetch $remoteName failed: " + (($fr.Err.Trim() -split "\r?\n")[0])) } else { & $add 'ok' 'Fetch' "Fetched $remoteName." }
+            }
+            # What is on the remote right now (read-only), versus what only exists here.
+            $unpushed = $null; $unpushedLog = @(); $how = ''
+            $local = & $git @('rev-list', '--count', '--branches', 'HEAD', '--not', '--remotes')
+            if ($Online) {
+                $lsr = & $git @('ls-remote', '--heads', '--tags', $remoteName) 30
+                if ($lsr.Code -ne 0) {
+                    & $add 'block' 'Remote copy' ("Could not ask $remoteName ($remoteUrl): " + (($lsr.Err.Trim() -split "\r?\n")[0]) + ' Nothing can be confirmed without it.')
+                } else {
+                    $heads = @(); $rtags = @{}
+                    foreach ($l in @($lsr.Out -split "\r?\n")) {
+                        if ($l -match '^([0-9a-f]{40,64})\s+refs/heads/(.+)$') { $heads += $Matches[1] }
+                        elseif ($l -match '^([0-9a-f]{40,64})\s+refs/tags/(.+)$' -and $Matches[2] -notlike '*^{}') { $rtags[$Matches[2]] = $true }
+                    }
+                    $heads = @($heads | Select-Object -Unique)
+                    $known = @(); $unknown = 0
+                    if ($heads.Count) {
+                        $cb = & $git @('cat-file', '--batch-check') 30 (($heads -join "`n") + "`n")
+                        foreach ($l in @($cb.Out -split "\r?\n")) { if ($l -match '^([0-9a-f]{40,64}) commit ') { $known += $Matches[1] } elseif ($l -match ' missing$') { $unknown++ } }
+                    }
+                    $negs = (($known | ForEach-Object { '^' + $_ }) -join "`n"); if ($negs) { $negs += "`n" } else { $negs = '' }
+                    $cnt = & $git @('rev-list', '--count', '--branches', 'HEAD', '--stdin') 30 $negs
+                    if ($cnt.Code -eq 0 -and "$($cnt.Out)".Trim() -match '^\d+$') {
+                        $unpushed = [int]"$($cnt.Out)".Trim(); $how = "$remoteName just now (git ls-remote)"
+                        if ($unpushed) { $lg = & $git @('log', '--branches', 'HEAD', '--oneline', '--decorate', '--max-count=12', '--stdin') 30 $negs; $unpushedLog = @($lg.Out -split "\r?\n" | Where-Object { $_ }) }
+                        if ($unpushed -and $unknown) { $unpushedLog += "($remoteName has $unknown branch tip(s) this clone does not have yet; 'Fetch from remote' brings them in so they can be compared.)" }
+                        $mt = & $git @('tag', '--list')
+                        $lost = @($mt.Out -split "\r?\n" | Where-Object { $_ -and -not $rtags.ContainsKey($_) })
+                        if ($lost.Count) { & $add 'warn' 'Tags' ("$($lost.Count) local tag(s) are not on $remoteName and would be lost: " + (($lost | Select-Object -First 6) -join ', ')) }
+                    } else { & $add 'block' 'Remote copy' ('Could not compare with the remote: ' + (($cnt.Err.Trim() -split "\r?\n")[0])) }
+                }
+            } elseif ($local.Code -eq 0 -and "$($local.Out)".Trim() -match '^\d+$') {
+                $unpushed = [int]"$($local.Out)".Trim(); $how = "your remote-tracking branches as of the last fetch (offline)"
+                if ($unpushed) { $lg = & $git @('log', '--branches', 'HEAD', '--not', '--remotes', '--oneline', '--decorate', '--max-count=12'); $unpushedLog = @($lg.Out -split "\r?\n" | Where-Object { $_ }) }
+            }
+            if ($null -ne $unpushed) {
+                if ($unpushed -gt 0) { & $add 'block' 'Unpushed commits' (("$unpushed commit(s) exist only on this computer (compared with $how): ") + ($unpushedLog -join ' | ')) }
+                else { & $add 'ok' 'Unpushed commits' "Every commit on every local branch is on $how." }
+            }
+        }
+
+        # Ignored files (.env, local data, builds, caches) are in no commit: they go with the folder.
+        $ig = & $git @('ls-files', '--others', '--ignored', '--exclude-standard', '--directory')
+        $ignored = @($ig.Out -split "\r?\n" | Where-Object { $_ })
+        $rx = '(^|/)(\.env[^/]*|[^/]*\.(pem|key|pfx|p12|kdbx|ppk|keystore|jks)|id_(rsa|dsa|ecdsa|ed25519)|[^/]*(secret|credential|token|password)[^/]*|\.npmrc|\.pypirc|[^/]*\.local\.[^/]+|[^/]*\.(sqlite3?|db|sql|bak))/?$'
+        $special = @($ignored | Where-Object { $_ -match $rx })
+        if ($special.Count) { & $add 'warn' 'Ignored files' ("$($special.Count) file(s) git ignores that may be secrets or local-only data and would be lost: " + (($special | Select-Object -First 8) -join ', ') + $(if ($special.Count -gt 8) { ' ...' } else { '' })) }
+        elseif ($ignored.Count) { & $add 'info' 'Ignored files' ("$($ignored.Count) ignored item(s) (builds, caches, dependencies) go too and are not on the remote, for example: " + (($ignored | Select-Object -First 5) -join ', ')) }
+        else { & $add 'ok' 'Ignored files' 'No ignored files.' }
+    }
+
+    # 3. Claude Code and other projects that refer to this folder by path.
+    $refs = @(Find-ClaudeRefs $RefIndex $full)
+    if ($refs.Count) { foreach ($r in $refs) { & $add 'block' 'Referenced' $r } } else { & $add 'ok' 'Referenced' 'No Claude Code marketplace, hook or other project settings refer to this folder.' }
+
+    # 4. Recent use (Claude Code sessions count as use): a note, not a block.
+    $last = $null; if ($LastActive) { try { $last = [datetime]$LastActive } catch { } }
+    $cu = Get-ClaudeLastUsed $full
+    if ($cu -and (-not $last -or $cu -gt $last)) { $last = $cu }
+    $res.LastUsed = $last
+    if ($last) { $days = [int]((Get-Date) - $last).TotalDays; & $add 'info' 'Last used' ("$($last.ToString('yyyy-MM-dd HH:mm')) ($days day(s) ago; the later of its last commit or file change and its last Claude Code session).") }
+
+    # 5. What deleting would remove: size, and nested repositories the checks above did not cover.
+    if ($pathOk -and $Measure) {
+        try {
+            Initialize-DiskType
+            $mi = [WoDisk]::Measure((ConvertTo-LongPath $full))
+            $res.SizeBytes = [long]$mi.Bytes; $res.FileCount = [long]$mi.Files; $res.Links = [int]$mi.Links
+            $res.Top = @($mi.Top.GetEnumerator() | Sort-Object { $_.Value[0] } -Descending | ForEach-Object { [pscustomobject]@{ Name = $_.Key; Bytes = [long]$_.Value[0]; Files = [long]$_.Value[1] } })
+            if ($mi.NestedGit.Count) { & $add 'block' 'Nested repositories' ("Another git repository is inside this folder; its commits and changes are not checked here: " + (($mi.NestedGit | Select-Object -First 3 | ForEach-Object { $_ -replace '^\\\\\?\\', '' }) -join '; ')) }
+            & $add 'info' 'Size' ("$(Format-Bytes $mi.Bytes) in $($mi.Files) file(s)" + $(if ($mi.Links) { "; $($mi.Links) link(s) inside are removed as links, what they point to is not touched" } else { '' }) + $(if ($mi.Errors) { "; $($mi.Errors) item(s) could not be read" } else { '' }) + '.')
+        } catch { & $add 'info' 'Size' "Could not measure: $($_.Exception.Message)" }
+    }
+    # 6. Is anything holding the folder open (an editor, a terminal, a program)? Only asked right before a deletion (-ProbeLock): renaming the folder away and back
+    # fails while a process has it or a file inside it open, which is exactly when rmdir would leave a half-deleted folder. Open terminal tabs of this app are caught above;
+    # this catches the rest. Changes nothing unless the rename succeeds, and the rename is undone at once.
+    if ($ProbeLock -and $pathOk -and -not @($checks | Where-Object { $_.State -eq 'block' }).Count) {
+        $probe = $full + '.wrangler-probe-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+        $moved = $false
+        try { [System.IO.Directory]::Move($full, $probe); $moved = $true } catch { & $add 'block' 'In use' 'Something has this folder or a file in it open (an editor, a terminal or another program), so it cannot be deleted cleanly. Close it and check again.' }
+        if ($moved) {
+            try { [System.IO.Directory]::Move($probe, $full); & $add 'ok' 'In use' 'Nothing has the folder open (a rename test just worked and was undone).' }
+            catch { & $add 'block' 'Rename' "The folder was renamed to '$probe' for a lock test and could not be renamed back. Rename it back by hand." }
+        }
+    }
+    if ($remoteUrl) { $res.CloneCommand = 'git clone "' + $remoteUrl + '" "' + $full + '"' }
+    & $finish
+}
+
+# Runs Get-CleanupAssessment for many folders at once on a small runspace pool; the caller polls Receive-CleanupAnalysis (a timer, or a loop for -CleanupScan).
+# $Items: @{ Key = <path>; Args = <Get-CleanupAssessment parameters as a hashtable> }.
+function Start-CleanupAnalysis($Items, [int]$PoolSize = 4) {
+    Initialize-DiskType
+    $fns = 'Initialize-DiskType', 'Invoke-GitCapture', 'Format-Bytes', 'ConvertTo-LongPath', 'Get-ClaudeLastUsed', 'Find-ClaudeRefs', 'Get-CleanupDeleteCommand', 'Get-CleanupAssessment'
+    $defs = ($fns | ForEach-Object { "function $_ {`n" + (Get-Item "function:$_").ScriptBlock.ToString() + "`n}" }) -join "`n"
+    $body = [scriptblock]::Create('param($a)' + "`n" + $defs + "`n" + 'Get-CleanupAssessment @a')
+    $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Max(1, $PoolSize)); $pool.Open()
+    $jobs = @()
+    foreach ($it in @($Items)) {
+        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+        [void]$ps.AddScript($body.ToString()).AddArgument($it.Args)
+        $jobs += [pscustomobject]@{ Key = [string]$it.Key; PS = $ps; Handle = $ps.BeginInvoke(); Done = $false }
+    }
+    @{ Pool = $pool; Jobs = $jobs }
+}
+# Finished assessments since the last call: @{ Key; Result }. $Task.AllDone is set when every one has finished (the pool is then released).
+function Receive-CleanupAnalysis($Task) {
+    $out = @()
+    foreach ($j in @($Task.Jobs)) {
+        if ($j.Done -or -not $j.Handle.IsCompleted) { continue }
+        $j.Done = $true; $r = $null
+        try { $r = @($j.PS.EndInvoke($j.Handle) | Where-Object { $_ -and $_.PSObject.Properties['Verdict'] } | Select-Object -Last 1)[0] } catch { $r = $null; $msg = $_.Exception.Message }
+        if (-not $r) { $r = [pscustomobject]@{ Path = $j.Key; Name = (Split-Path -Leaf $j.Key); Verdict = 'Blocked'; Summary = 'The check did not finish.'; Blockers = @('The check did not finish.'); Warnings = @(); Checks = @(); Evidence = [string]$msg; SizeBytes = $null; FileCount = $null; Top = @(); LastUsed = $null; Remote = ''; RemoteName = ''; DeleteCommand = ''; CloneCommand = ''; Links = 0; Allowed = $false } }
+        try { $j.PS.Dispose() } catch { }
+        $out += [pscustomobject]@{ Key = $j.Key; Result = $r }
+    }
+    $Task.AllDone = -not @($Task.Jobs | Where-Object { -not $_.Done }).Count
+    if ($Task.AllDone -and $Task.Pool) { try { $Task.Pool.Close(); $Task.Pool.Dispose() } catch { }; $Task.Pool = $null }
+    $out
+}
+function Stop-CleanupAnalysis($Task) {
+    if (-not $Task) { return }
+    # Asynchronous, so closing the window never waits for a git call that is still running (they stop on their own within their timeout).
+    foreach ($j in @($Task.Jobs)) { if (-not $j.Done) { try { [void]$j.PS.BeginStop($null, $null) } catch { } } }
+    if ($Task.Pool) { try { [void]$Task.Pool.BeginClose($null, $null) } catch { }; $Task.Pool = $null }
+}
+
+# Starts the deletion in its own process (so nothing in the picker waits for it). Returns @{ Proc; Err }. Only call it for a folder whose
+# Get-CleanupAssessment said Safe/Review a moment ago.
+function Start-CleanupDelete([string]$Path) {
+    # Last line of defence, whatever the caller checked: never a drive root, the profile, a link, a missing folder or a path cmd would expand.
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if ($full.Length -le 3 -or $full -ieq $env:USERPROFILE.TrimEnd('\') -or $full -match '%' -or -not (Test-Path -LiteralPath $full -PathType Container)) { throw "Refusing to delete '$Path'." }
+    if ((Get-Item -LiteralPath $full -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw "Refusing to delete '$Path': it is a link." }
+    $c = Get-CleanupDeleteCommand $full
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $c.File; $psi.Arguments = $c.Arguments; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    @{ Proc = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() }
+}
+
+# Cheap first look (no git calls) at which rows are worth assessing: a git repo with a remote, clean, nothing ahead of its upstream, not open, idle for $Days.
+function Test-CleanupCandidate($Row, [int]$Days, [string[]]$OpenNames) {
+    if (-not $Row.IsGit -or -not $Row.RemoteUrl) { return $false }
+    if ($Row.Dirty -eq $true -or ($Row.Ahead -gt 0)) { return $false }
+    if (@($OpenNames) -contains $Row.Name) { return $false }
+    if (-not $Row.LastActiveDt) { return $false }
+    (((Get-Date) - $Row.LastActiveDt).TotalDays -ge $Days)
+}
+# Parameters shared by every assessment of one scan.
+function New-CleanupArgs($Row, [hashtable]$O) {
+    @{ Dir = [string]$Row.Path; AllowedParents = @($O.Parents); AllowedFolders = @($O.Folders); AppPaths = @($O.AppPaths); IsOpen = [bool](@($O.Open) -contains $Row.Name)
+       RefIndex = $O.RefIndex; LastActive = $Row.LastActiveDt; Online = [bool]$O.Online; Fetch = [bool]$O.Fetch; Measure = [bool]$O.Measure; ProbeLock = [bool]$O.ProbeLock }
 }
 
 # Opens each project folder in the user's IDE (config `ide`, default VS Code's `code`), one new window per project
@@ -2310,7 +3139,7 @@ function Get-ClaudeDataHealthText($h) {
     $tele = $(if ($h.Telemetry) { 'on' } else { 'off' })
     $ex = $(if ($h.Exporters.Count) { $h.Exporters -join ', ' } else { '(none)' })
     $pl = $(if ($h.PromptLogging) { 'ON: prompt text is sent to the telemetry endpoint' } else { 'off' })
-    $rec = $(if ($null -eq $h.Retention -or $h.Retention -lt 365) { "Recommendation: raise it, e.g. to 3650 days, so cost history and any later review of how you use Claude Code keep their data (the button below makes that one change after asking)." } else { 'Retention is long enough for cost history and later review.' })
+    $rec = $(if ($null -eq $h.Retention -or $h.Retention -lt 90) { "Recommendation: raise it, e.g. to 90 days, so cost history and any later review of how you use Claude Code keep their data (the button below makes that one change after asking)." } else { 'Retention is long enough for cost history and later review.' })
     @(
         'CLAUDE CODE SESSION HISTORY',
         "  Kept for: $ret",
@@ -2355,27 +3184,27 @@ function Show-DataHealthDialog($OwnerForm) {
     $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.StartPosition = 'CenterParent'
     $box = New-Object System.Windows.Forms.TextBox
     $box.Multiline = $true; $box.ReadOnly = $true; $box.ScrollBars = 'Vertical'; $box.Location = New-Object System.Drawing.Point(12, 12); $box.Size = New-Object System.Drawing.Size(616, 360); $box.BackColor = [System.Drawing.SystemColors]::Window
-    $bSet = New-Object System.Windows.Forms.Button; $bSet.Text = 'Set retention to 3650 days...'; $bSet.Location = New-Object System.Drawing.Point(12, 384); $bSet.Size = New-Object System.Drawing.Size(190, 28)
+    $bSet = New-Object System.Windows.Forms.Button; $bSet.Text = 'Set retention to 90 days...'; $bSet.Location = New-Object System.Drawing.Point(12, 384); $bSet.Size = New-Object System.Drawing.Size(190, 28)
     $bCopy = New-Object System.Windows.Forms.Button; $bCopy.Text = 'Copy snippet'; $bCopy.Location = New-Object System.Drawing.Point(210, 384); $bCopy.Size = New-Object System.Drawing.Size(100, 28)
     $bOpen = New-Object System.Windows.Forms.Button; $bOpen.Text = 'Open settings.json'; $bOpen.Location = New-Object System.Drawing.Point(318, 384); $bOpen.Size = New-Object System.Drawing.Size(130, 28)
     $bClose = New-Object System.Windows.Forms.Button; $bClose.Text = 'Close'; $bClose.Location = New-Object System.Drawing.Point(538, 384); $bClose.Size = New-Object System.Drawing.Size(90, 28)
     $bClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $dlg.CancelButton = $bClose
     $dlg.Controls.AddRange(@($box, $bSet, $bCopy, $bOpen, $bClose))
     $tip = New-ThemedToolTip
-    $tip.SetToolTip($bSet, 'Adds "cleanupPeriodDays": 3650 to ~\.claude\settings.json after asking, keeping a settings.json.bak backup. Nothing else is changed.')
+    $tip.SetToolTip($bSet, 'Adds "cleanupPeriodDays": 90 to ~\.claude\settings.json after asking, keeping a settings.json.bak backup. Nothing else is changed.')
     $tip.SetToolTip($bCopy, 'Copy the one-line setting to paste into settings.json yourself.')
     $refresh = {
         $h = Get-ClaudeDataHealth; $box.Text = Get-ClaudeDataHealthText $h
-        $bSet.Enabled = ($null -eq $h.Retention -or $h.Retention -lt 365)
+        $bSet.Enabled = ($null -eq $h.Retention -or $h.Retention -lt 90)
     }.GetNewClosure()
     & $refresh
-    $bCopy.Add_Click({ try { [System.Windows.Forms.Clipboard]::SetText('"cleanupPeriodDays": 3650') } catch { } }.GetNewClosure())
+    $bCopy.Add_Click({ try { [System.Windows.Forms.Clipboard]::SetText('"cleanupPeriodDays": 90') } catch { } }.GetNewClosure())
     $bOpen.Add_Click({ $f = Join-Path $env:USERPROFILE '.claude\settings.json'; try { if (Test-Path -LiteralPath $f) { Start-Process -FilePath $f } else { Start-Process explorer.exe -ArgumentList (Split-Path -Parent $f) } } catch { } }.GetNewClosure())
     $bSet.Add_Click({
         $f = Join-Path $env:USERPROFILE '.claude\settings.json'
-        $q = "Change one setting in Claude Code's settings?`n`nFile: $f`nChange: set cleanupPeriodDays to 3650 (keep session history for about 10 years instead of deleting it after the current period).`n`nA backup is saved as settings.json.bak first and nothing else in the file is touched."
+        $q = "Change one setting in Claude Code's settings?`n`nFile: $f`nChange: set cleanupPeriodDays to 90 (keep session history for about 3 months instead of deleting it after the current period).`n`nA backup is saved as settings.json.bak first and nothing else in the file is touched."
         if ([System.Windows.Forms.MessageBox]::Show($dlg, $q, 'Set Claude Code retention', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { return }
-        $r = Set-ClaudeRetention 3650
+        $r = Set-ClaudeRetention 90
         [void][System.Windows.Forms.MessageBox]::Show($dlg, $r.Message, 'Claude Code data health')
         & $refresh
     }.GetNewClosure())
@@ -2444,6 +3273,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     foreach ($r in $Rows) { if ($r.RemoteUrl) { $ctx.Remote[$r.Path] = $r.RemoteUrl } }
     foreach ($p in $Preselect)    { [void]$ctx.Sel.Add($p) }   # e.g. a project just made with New project; nothing else starts selected
     $ctx.LastSession = @($LastSession | Where-Object { $_ })
+    $ctx.CleanupDays = $(if ($Actions -and $Actions.CleanupDays) { [int]$Actions.CleanupDays } else { 90 })   # idle days after which a project shows under 'Cleanup candidates'
 
     $form = New-ThemedForm
     $iconFile = Join-Path $PSScriptRoot 'assets\app.ico'
@@ -2461,7 +3291,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $btnClearFilter.TabStop = $false   # always enabled so the x stays readable; with an empty filter it does nothing
     $stateBox = New-Object System.Windows.Forms.ComboBox
     $stateBox.DropDownStyle = 'DropDownList'; $stateBox.Location = New-Object System.Drawing.Point(308, 12); $stateBox.Width = 124
-    [void]$stateBox.Items.AddRange(@('All projects', 'Dirty (uncommitted)', 'Clean', 'Open in terminal', 'Not open', 'Not a git repo')); $stateBox.SelectedIndex = 0
+    [void]$stateBox.Items.AddRange(@('All projects', 'Dirty (uncommitted)', 'Clean', 'Open in terminal', 'Not open', 'Not a git repo', 'Cleanup candidates')); $stateBox.SelectedIndex = 0
     $hint = New-Object System.Windows.Forms.Label
     $hint.Text = 'Click or Ctrl/Shift-click projects, then Launch or right-click.'
     $hint.Location = New-Object System.Drawing.Point(546, 16); $hint.AutoSize = $true
@@ -2551,7 +3381,11 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $lv.Add_MouseLeave({ $ctx.TipCol = -1; $tip.Hide($lv) }.GetNewClosure())
 
     $status = New-Object System.Windows.Forms.Label
-    $status.Text = ''; $status.AutoSize = $true; $status.Location = New-Object System.Drawing.Point(12, 552); $status.Anchor = 'Bottom,Left'
+    # One fixed line, cut with "..." when the text is longer (the width is set below, once the help links beside it exist). It used to grow with the text:
+    # a long or multi-line message (a git error, "Launch failed: ...") ran down over the buttons and swallowed their clicks. The full text is the
+    # tooltip and what a click on the line shows (see the TextChanged handler further down).
+    $status.Text = ''; $status.AutoSize = $false; $status.AutoEllipsis = $true; $status.UseMnemonic = $false
+    $status.Location = New-Object System.Drawing.Point(12, 552); $status.Height = 22; $status.Anchor = 'Bottom,Left,Right'
 
     # Help area: links back to the GitHub repo and its issue pages.
     $repoUrl = "https://github.com/$AppRepo"
@@ -2561,6 +3395,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $help.Text = $helpPrefix + 'Repository  |  Open issues  |  Report a bug or request a feature  |  About'
     $help.AutoSize = $true; $help.Anchor = 'Bottom,Right'
     $help.Location = New-Object System.Drawing.Point([Math]::Max(300, $form.ClientSize.Width - 12 - $help.PreferredWidth), 552)
+    $status.Width = [Math]::Max(120, $help.Left - 12 - 12)   # ends before the help links, which share the row
     foreach ($l in @(@('Repository', $repoUrl), @('Open issues', "$repoUrl/issues"), @('Report a bug or request a feature', "$repoUrl/issues/new/choose"), @('About', 'about'))) {
         [void]$help.Links.Add($help.Text.IndexOf($l[0], $helpPrefix.Length), $l[0].Length, $l[1])
     }
@@ -2674,6 +3509,26 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $ctrlTip.SetToolTip($help, 'Open this project on GitHub, its open issues, or the new-issue page.')
     $ctrlTip.SetToolTip($updLink, "What's new: read the release notes.  Update now: install the new version in place (settings are kept) and restart the picker.  Skip this version: hide this notice until a newer release appears.")
 
+    # The status line stays one short line whatever is assigned to it: line breaks become spaces and very long text is cut. The text as
+    # assigned is kept in $ctx.StatusFull for the tooltip and for a click on the line (a window with the whole message and a Copy button).
+    $ctx.StatusFull = ''; $ctx.StatusFixing = $false
+    $status.Add_TextChanged({
+        if ($ctx.StatusFixing) { return }
+        $full = [string]$status.Text
+        $ctx.StatusFull = $full
+        $flat = ($full -replace '\s*[\r\n]+\s*', '  ').Trim()
+        if ($flat.Length -gt 400) { $flat = $flat.Substring(0, 400) + [string][char]0x2026 }
+        if ($flat -ne $full) { $ctx.StatusFixing = $true; try { $status.Text = $flat } finally { $ctx.StatusFixing = $false } }
+        $long = ($full.Length -gt 90 -or $full -match '[\r\n]')
+        $tt = $full; if ($tt.Length -gt 1200) { $tt = $tt.Substring(0, 1200) + [string][char]0x2026 }
+        $ctrlTip.SetToolTip($status, $(if ($long) { $tt + "`n(Click to see all of it.)" } else { '' }))
+        $status.Cursor = $(if ($long) { [System.Windows.Forms.Cursors]::Hand } else { [System.Windows.Forms.Cursors]::Default })
+    }.GetNewClosure())
+    $status.Add_Click({
+        $full = [string]$ctx.StatusFull
+        if ($full.Length -gt 90 -or $full -match '[\r\n]') { if ($Actions -and $Actions.ShowText) { & $Actions.ShowText $form 'Last message' $full } }
+    }.GetNewClosure())
+
     $green = [System.Drawing.Color]::FromArgb(222, 245, 226)   # light-only fallback when theme support did not load
 
     # The selection is the highlighted rows ($ctx.Sel, kept in step with the list). It only ever holds rows that are shown: when the
@@ -2725,7 +3580,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
             if ($f -and $r.Name.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and $r.Path.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and ([string]$r.Branch).IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
             $isOpen = $ctx.Running.Contains($r.Name)
             $stNow = ''; if ($ctx.StatusOn) { $stNow = & $stOf $r }
-            $keep = switch ($sf) { 1 { $r.Dirty -eq $true } 2 { $r.Dirty -eq $false } 3 { $isOpen } 4 { -not $isOpen } 5 { -not $r.IsGit } 6 { $stNow -eq 'waiting' } default { $true } }
+            $keep = switch ($sf) { 1 { $r.Dirty -eq $true } 2 { $r.Dirty -eq $false } 3 { $isOpen } 4 { -not $isOpen } 5 { -not $r.IsGit } 6 { & $Actions.IsCandidate $r $ctx.CleanupDays @($ctx.Running) } 7 { $stNow -eq 'waiting' } default { $true } }
             if (-not $keep) { continue }
             $it = New-Object System.Windows.Forms.ListViewItem($r.Name)
             $open = ''
@@ -3110,6 +3965,19 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $paths = @(& $selRows | ForEach-Object { $_.Path })
         try { $status.Text = [string](& $OnIde $paths) } catch { $status.Text = "Could not open the IDE: $_" }
     }.GetNewClosure()
+    # Delete local copy / Free up space: the dialogs and every safety check live in Show-CleanupDialog and Get-CleanupAssessment. Rows it deleted leave the list.
+    $afterCleanup = {
+        param($res)
+        if (-not $res) { return }
+        $gone = @($Rows | Where-Object { @($res.Deleted) -contains [string]$_.Path })
+        foreach ($r in $gone) { [void]$ctx.Sel.Remove([string]$r.Path); [void]$ctx.Remote.Remove([string]$r.Path); $Rows.Remove($r) }
+        if ($gone.Count) { & $fill; $status.Text = "Deleted $($gone.Count) local folder(s) and freed $(& $Actions.Bytes $res.Freed). Each one is on its remote; the log has the command and how to restore it." }
+    }.GetNewClosure()
+    $actDelete = {
+        $sel = @(& $selRows); if (-not $sel.Count) { return }
+        & $afterCleanup (& $Actions.Cleanup $form $sel 'selected' @($ctx.Running))
+    }.GetNewClosure()
+    $actFree = { & $afterCleanup (& $Actions.Cleanup $form @($Rows) 'discover' @($ctx.Running)) }.GetNewClosure()
     $actHide = {
         $sel = @(& $selRows); if (-not $sel.Count) { return }
         $names = @($sel | ForEach-Object { Split-Path -Leaf ([string]$_.Path) } | Select-Object -Unique)
@@ -3199,6 +4067,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $rn = $s.Items.Add('Rename project...'); $rn.ToolTipText = 'Rename the project folder and carry its Claude history, preset and window position along. Close its terminal tabs first.'
         $rn.Enabled = ($sel.Count -eq 1); if ($sel.Count -ne 1) { $rn.ToolTipText = 'Select a single project to rename it.' }
         $rn.Tag = @{ Fn = $actRename; A = @() }; $rn.Add_Click($menuClick)
+        $dl = $s.Items.Add('Delete local copy...'); $dl.ToolTipText = 'Free disk space: checks that everything in this folder is on its remote, shows the exact delete command and the checks behind it, and deletes the folder from this computer only after you type a confirmation. The repository stays on its remote.'
+        $dl.Tag = @{ Fn = $actDelete; A = @() }; $dl.Add_Click($menuClick)
         $hd = $s.Items.Add('Hide from list'); $hd.ToolTipText = 'Leave this folder out of the list (saved as "ignore" in config.json; nothing is deleted or changed in the folder). Settings > Hidden folders... brings it back.'
         $hd.Tag = @{ Fn = $actHide; A = @() }; $hd.Add_Click($menuClick)
         & $addReopen $s.Items   # also here, so it's reachable when the list has no empty space to right-click
@@ -3212,6 +4082,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miUpd = $menu.Items.Add('Check for updates now')
     $miRoot = $menu.Items.Add('Projects folders...')
     $miHidden = $menu.Items.Add('Hidden folders...')
+    $miFree = $menu.Items.Add('Free up space...')
     $miLog = $menu.Items.Add('Changelog (what changed in each version)')
     $miCost = $menu.Items.Add('Show project cost'); $miCost.CheckOnClick = $false
     $miStatus = $menu.Items.Add('Show Claude status (working / needs you / done)'); $miStatus.CheckOnClick = $false
@@ -3227,6 +4098,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miLay.ToolTipText = 'Remember where each open project window is; later launches put them back (per monitor setup).'
     $miUpd.ToolTipText = 'Look for a newer GitHub release now, even if you skipped it.'
     $miLog.ToolTipText = 'Open CHANGELOG.md: what changed in each version.'
+    $miFree.ToolTipText = 'Find projects that are clean, on a remote and have not been used for a while, check each against its remote, and delete the local copies you choose (you can always clone them again).'
+    $miFree.Add_Click({ & $actFree }.GetNewClosure())
     $miHidden.ToolTipText = 'Folders you hid from the list (right-click > Hide from list). Choose which to show again.'
     $miHidden.Add_Click({
         $hidden = @(& $Actions.GetHidden)
@@ -3377,12 +4250,18 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $filterBox.Focus(); & $refresh
         $nLast = @(& $ctx.LastRows).Count
         if ($nLast -and $ctx.Sel.Count -eq 0) { $status.Text += " Right-click the list for Reopen last session ($nLast project(s))." }
-        # Project cost: ask once (opt-in); when on, a background refresh fills the column (also re-reads git state).
-        if ($Actions -and $Actions.CostAsk) {
-            $q = "Show what each project has cost?`n`n$AppName can estimate each project's Claude Code cost from the session files Claude Code keeps on this computer (under ~\.claude\projects). It only reads them, keeps just token counts and model names in its own settings folder, and sends nothing anywhere.`n`nYou can change this any time under Settings > Show project cost."
-            $ans = [System.Windows.Forms.MessageBox]::Show($form, $q, 'Show project cost?', 'YesNo', 'Question')
-            & $Actions.SetCost ($ans -eq [System.Windows.Forms.DialogResult]::Yes)
-            if ($ans -eq [System.Windows.Forms.DialogResult]::Yes) { & $Update.Restart; $form.Close(); return }
+        # Session history: ask once whether Claude Code should keep its session files (cost totals and later reviews read them).
+        # Cost itself stays off until switched on under Settings > Show project cost.
+        if ($Actions -and $Actions.HistoryAsk) {
+            if (& $Actions.HistoryNeeded) {
+                $q = "Keep Claude Code's session history?`n`nClaude Code deletes its session files (the record of each conversation, its token use and tool calls) after 30 days unless told otherwise. Features like cost totals and later reviews of how you work read those files.`n`nSet it to keep them for 90 days? This changes one line, cleanupPeriodDays, in ~\.claude\settings.json, saves a backup copy first and touches nothing else. Nothing is sent anywhere.`n`nYou can change this later under Settings > Claude Code data health."
+                $ans = [System.Windows.Forms.MessageBox]::Show($form, $q, 'Keep Claude Code session history?', 'YesNo', 'Question')
+                if ($ans -eq [System.Windows.Forms.DialogResult]::Yes) {
+                    $r = & $Actions.SetRetention
+                    $status.Text = [string]$r.Message
+                    & $Actions.HistoryDone 'yes'
+                } else { & $Actions.HistoryDone 'no' }
+            } else { & $Actions.HistoryDone 'already-long' }
         }
         if ($ctx.CostOn) { $btnRefresh.PerformClick() }
         # Update check on startup (non-blocking; throttled by updateCheckHours, cached result shown meanwhile).
@@ -4041,14 +4920,14 @@ function Show-RootDialog([scriptblock]$Scan, [string]$Message, [string[]]$Curren
 # Give the picker its own taskbar identity (AppUserModelID) so its taskbar button shows the app icon instead of the PowerShell one, and a shortcut
 # pinned to the taskbar (Install-Shortcut.ps1 -StartMenu, then right-click > Pin to taskbar) owns the running window. Install-Shortcut.ps1 stamps the
 # same id on its shortcuts: keep the formula in both files in step.
-if ($Picker -eq 'Forms' -and -not ($List -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $DryRun -or $Project.Count)) {
+if ($Picker -eq 'Forms' -and -not ($List -or $CleanupScan -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $DryRun -or $Project.Count)) {
     try { Initialize-WinApi; [void][WoWin]::SetCurrentProcessExplicitAppUserModelID(($AppName -replace '[^A-Za-z0-9]', '') + '.Picker') } catch { Write-AppLog "Could not set the taskbar identity: $_" }
 }
 
 # ---------------------------------------------------------------- one picker at a time
 # Starting the picker (desktop or taskbar shortcut) while one is already open raises that one instead of opening a second, so a picker lost behind other
 # windows is found again. Only a plain launch counts: command-line switches (-Project, -Filter, -Root ...) and other settings folders (WORKSPACE_APP_CONFIG) are separate.
-if ($Picker -eq 'Forms' -and -not ($List -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $DryRun -or $Project.Count) -and
+if ($Picker -eq 'Forms' -and -not ($List -or $CleanupScan -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $DryRun -or $Project.Count) -and
     -not ($PSBoundParameters.ContainsKey('Root') -or $PSBoundParameters.ContainsKey('Top') -or $PSBoundParameters.ContainsKey('Filter') -or $PSBoundParameters.ContainsKey('Ignore') -or $PSBoundParameters.ContainsKey('Window'))) {
     try {
         $sha = [System.Security.Cryptography.SHA1]::Create()
@@ -4080,7 +4959,7 @@ if ($Picker -eq 'Forms' -and -not ($List -or $All -or $Cascade -or $Focus -or $C
 
 # ---------------------------------------------------------------- discover
 # First run (or moved/empty project folders): ask where the projects are instead of failing silently. Picker only; the command-line switches never prompt.
-if (-not $PSBoundParameters.ContainsKey('Root') -and $Picker -eq 'Forms' -and -not ($List -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $Project.Count)) {
+if (-not $PSBoundParameters.ContainsKey('Root') -and $Picker -eq 'Forms' -and -not ($List -or $CleanupScan -or $All -or $Cascade -or $Focus -or $CheckUpdate -or $Project.Count)) {
     $why = ''
     if ($firstRun) { $why = "Welcome! Before the first launch, tell $AppName where your projects live." }
     $okRoots = @($Roots | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
@@ -4145,6 +5024,7 @@ function New-Row($d, [bool]$Scan, [bool]$Git, $Facts) {
         Branch = $(if ($gi) { $gi.Branch } else { $null })
         Dirty  = $(if ($gi) { $gi.Dirty } else { $null })
         OriginHead = $(if ($gi) { $gi.OriginHead } else { '' })
+        HasUpstream = $(if ($gi) { [bool]$gi.HasUpstream } else { $false }); Ahead = $(if ($gi) { $gi.Ahead } else { $null })   # vs the upstream as last fetched
         BranchHint = ''
         HasHistory = (Test-ClaudeHistory $d.FullName)
         HasPreset = [bool](Get-Preset $d.Name)
@@ -4156,7 +5036,7 @@ function New-Row($d, [bool]$Scan, [bool]$Git, $Facts) {
 }
 
 # Fast path: -Project names given -> no scan, no git info needed.
-if ($Project.Count -gt 0 -and -not $List) {
+if ($Project.Count -gt 0 -and -not $List -and -not $CleanupScan) {
     $selected = @()
     foreach ($want in $Project) {
         $m = $dirs | Where-Object { $_.Name -ieq $want -or $_.FullName -ieq $want } | Select-Object -First 1
@@ -4172,7 +5052,7 @@ if ($Project.Count -gt 0 -and -not $List) {
 $script:CostOn = ($cfg.showCost -eq $true)
 $script:CostLedger = $null; $script:Prices = $null
 if ($script:CostOn) { $script:CostLedger = Read-CostLedger; $script:Prices = Get-ModelPrices }
-$needGit = [bool]$cfg.gitInfo -and ($List -or ($Picker -eq 'Forms' -and -not $All))
+$needGit = [bool]$cfg.gitInfo -and ($List -or $CleanupScan -or ($Picker -eq 'Forms' -and -not $All))
 # -List has no window to refresh in the background, so scan session files for cost right here (picker starts use the ledger, then refresh in the background).
 if ($script:CostOn -and $List) {
     $known = @{}; foreach ($e in $script:CostLedger.files.GetEnumerator()) { $known[$e.Key] = [string]$e.Value.sig }
@@ -4208,6 +5088,46 @@ if ($List) {
     return
 }
 
+# Scriptblocks the cleanup window calls (it runs in closures, which cannot see the script's functions).
+$script:CleanupFn = @{
+    Candidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }
+    Args = { param($r, $o) New-CleanupArgs $r $o }
+    StartAnalysis = { param($items, $n) Start-CleanupAnalysis $items ([int]$n) }
+    Receive = { param($t) Receive-CleanupAnalysis $t }
+    Stop = { param($t) Stop-CleanupAnalysis $t }
+    Delete = { param($p) Start-CleanupDelete ([string]$p) }
+    Log = { param($m) Write-AppLog ([string]$m) }
+    Preview = { param($a) Get-CleanupPreviewText $a }
+    Confirm = { param($o, $t, $f, $par, $dry) Show-CleanupConfirmDialog $o $t $f ([int]$par) ([bool]$dry) }
+    ShowText = { param($o, $title, $text) Show-TextDialog $o ([string]$title) ([string]$text) }
+    Running = { @(Get-RunningNames) }
+    WebUrl = { param($u) ConvertTo-RemoteWebUrl ([string]$u) }
+}
+
+# -CleanupScan: what the Free up space window would show, as JSON, without a window. Read-only: it asks each remote (git ls-remote) and measures, deletes nothing.
+if ($CleanupScan) {
+    $open = @(Get-RunningNames)
+    $days = [int]$cfg.cleanupDays
+    $pick = @($rows | Where-Object { Test-CleanupCandidate $_ $days $open })
+    if ($Filter -or $Project.Count) { $pick = @($rows) }   # asked for specific projects: assess them whatever their age or state
+    $idx = Get-ClaudeRefIndex @($rows | ForEach-Object { [string]$_.Path })
+    $o = @{ Parents = @($Roots); Folders = @($ExtraProjects); AppPaths = @($PSScriptRoot, $ConfigDir); Open = $open; RefIndex = $idx; Online = $true; Measure = $true; Fetch = $false }
+    $task = Start-CleanupAnalysis @($pick | ForEach-Object { @{ Key = [string]$_.Path; Args = (New-CleanupArgs $_ $o) } }) 4
+    $done = @{}
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not $task.AllDone -and $clock.Elapsed.TotalMinutes -lt 20) { foreach ($g in @(Receive-CleanupAnalysis $task)) { $done[$g.Key] = $g.Result }; Start-Sleep -Milliseconds 150 }
+    foreach ($g in @(Receive-CleanupAnalysis $task)) { $done[$g.Key] = $g.Result }
+    $out = @($pick | ForEach-Object {
+        $a = $done[[string]$_.Path]; if (-not $a) { return }
+        [pscustomobject]@{
+            name = $_.Name; path = $_.Path; verdict = $a.Verdict; summary = $a.Summary
+            lastUsed = $(if ($a.LastUsed) { ([datetime]$a.LastUsed).ToString('o') } else { $null }); sizeBytes = $a.SizeBytes; files = $a.FileCount
+            remote = $a.Remote; blockers = @($a.Blockers); warnings = @($a.Warnings); deleteCommand = $a.DeleteCommand; restoreCommand = $a.CloneCommand
+        } })
+    ConvertTo-Json -InputObject @($out | Sort-Object lastUsed) -Depth 4
+    return
+}
+
 if ($All) {
     $n = 15; if ($Top -gt 0) { $n = $Top }
     Invoke-Launch @($rows | Select-Object -First $n) ([bool]$Fresh) $false
@@ -4232,7 +5152,7 @@ if ($All) {
     $onArrange = { param($style, $ignoreSaved) Invoke-ArrangeOpen ([string]$style) ([bool]$ignoreSaved) }
     $onGitOp = { param($op, $row, $form, $preset) try { Invoke-PickerGitOp ([string]$op) $row $form ([string]$preset) } catch { Write-AppLog "git $op crashed: $_ $($_.ScriptStackTrace)"; throw } }
     $onCascade = { param($self) Invoke-CascadeFront ([int64]$self) }
-    $actions = @{ Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; CostAsk = ($null -eq $cfg.showCost -and -not $DryRun); SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p }; [bool]$p.Count } }
+    $actions = @{ Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; HistoryAsk = (-not $state.historyAsked -and -not $DryRun); HistoryNeeded = { $h = Get-ClaudeDataHealth; ($null -eq $h.Retention -or $h.Retention -lt 90) }; HistoryDone = { param($answer) $state.historyAsked = ((Get-Date).ToString('o') + ' ' + [string]$answer); Save-State }; SetRetention = { Set-ClaudeRetention 90 }; SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p }; [bool]$p.Count } }
     $onIde = { param($paths) Invoke-OpenIde ([string[]]$paths) }
     # Refresh support: rescan the project folders (new/removed projects), then start Get-ProjectFacts for every project in a background
     # runspace and apply the finished result to the rows in place.
@@ -4281,7 +5201,7 @@ if ($All) {
             if (-not $f.ContainsKey($r.Path)) { continue }
             $la = $f[$r.Path].La; $gi = $f[$r.Path].Gi
             if ($la) { $r.LastActiveDt = $la; $r.Relative = Format-Relative $la; $r.LastActive = $la.ToString('yyyy-MM-dd HH:mm') }
-            if ($gi) { $r.RemoteUrl = $gi.RemoteUrl; $r.Branch = $gi.Branch; $r.Dirty = $gi.Dirty; $r.OriginHead = $gi.OriginHead }
+            if ($gi) { $r.RemoteUrl = $gi.RemoteUrl; $r.Branch = $gi.Branch; $r.Dirty = $gi.Dirty; $r.OriginHead = $gi.OriginHead; $r.HasUpstream = [bool]$gi.HasUpstream; $r.Ahead = $gi.Ahead }
             $r.BranchHint = Get-BranchNameHint ([string]$r.Branch) ([string]$r.OriginHead)   # keep old values if a check failed
             $r.IsGit = Test-Path -LiteralPath (Join-Path $r.Path '.git')
             if (-not $r.IsGit) { $r.Branch = $null; $r.Dirty = $null; $r.RemoteUrl = $null }
