@@ -63,7 +63,7 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.19.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '1.19.1'   # bump on every release; the update check compares it with the latest GitHub release tag
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
 try {
@@ -1427,8 +1427,7 @@ function Show-RemoteAuditDialog($OwnerForm, $Rows, [hashtable]$Fn) {
         $col = $null
         if ($themed) { if ($v -eq 'Needs attention') { $col = [WoTheme]::Warn } elseif ($v -eq 'Cannot read') { $col = [WoTheme]::Error } elseif ($v -in 'Quiet', 'Not on GitHub') { $col = [WoTheme]::Hint } }
         elseif ($v -eq 'Needs attention') { $col = [System.Drawing.Color]::DarkOrange } elseif ($v -eq 'Cannot read') { $col = [System.Drawing.Color]::Firebrick } elseif ($v -in 'Quiet', 'Not on GitHub') { $col = [System.Drawing.SystemColors]::GrayText }
-        if ($col) { $item.ForeColor = $col }
-        if ($v -eq 'Needs attention') { $item.Font = New-Object System.Drawing.Font($lv.Font, [System.Drawing.FontStyle]::Bold) }
+        $item.ForeColor = $(if ($col) { $col } else { $lv.ForeColor })
     }.GetNewClosure()
     $showItems = {
         $det.Items.Clear()
@@ -1470,7 +1469,7 @@ function Show-RemoteAuditDialog($OwnerForm, $Rows, [hashtable]$Fn) {
         if (-not $st.Task) { $timer.Stop(); return }
         foreach ($g in @(& $Fn.Receive $st.Task)) {
             $st.Got++; $it = $lv.Items[[string]$g.Key]
-            if ($it) { $it.Font = $lv.Font; & $setRow $it $g.Result }
+            if ($it) { & $setRow $it $g.Result }
         }
         if ($st.Task.AllDone) {
             $timer.Stop(); $st.Task = $null; $bAgain.Enabled = $true
