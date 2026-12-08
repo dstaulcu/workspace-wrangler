@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Claude Code hook for the picker's opt-in Status column (config showStatus). Not meant to be run by hand.
+    Claude Code hook for the picker's Status column (config showStatus, on by default). Not meant to be run by hand.
 
 .DESCRIPTION
     When showStatus is on, the picker starts each Claude session with `--settings <settings folder>\status-hooks.json`.
