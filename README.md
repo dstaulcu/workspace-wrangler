@@ -2,17 +2,29 @@
 
 # Workspace Wrangler
 
-> Windows only (Windows Terminal, PowerShell 5.1 and Claude Code). Issues and ideas welcome.
+**Reopen your work projects in one click, see which need attention, and free up disk space safely.**
 
-**Tame your sea of projects and terminals, and restart your whole workday in one click.**
+> **Using it:** start here. **Setting it up for other people:** [administrators](#for-administrators). **Changing the code:** [developers](#for-developers). Windows only.
 
-A small picker that lists your project folders (newest activity first) and opens each one as its own [Windows Terminal](https://aka.ms/terminal) window: a [Claude Code](https://claude.com/claude-code) session that resumes your last conversation, plus a shell tab with `git status`, already in the right folder and color-coded.
+## What it does
 
-- **Start the day in one click:** right-click the list > **Reopen last session** launches the projects you launched last time.
-- **Always know what's open:** the picker marks projects that already have tabs open; **Switch** jumps to the right window, **Launch** never duplicates one.
-- **See where things stand:** last activity, branch, dirty/clean and a link to each repo's remote.
-- **Free up disk space:** right-click > **Delete local copy...** (or **Settings > Free up space...** to list old, clean, pushed projects) checks that everything is on the remote, shows the exact delete command, and removes the folder in the background only after you type a confirmation.
-- **Do the chores:** open projects in your IDE, create repositories on GitHub / GitLab / Azure DevOps, cascade all windows with a hotkey.
+- **Restart your workday in one click.** Every project you pick opens in its own color-coded window, with an AI coding assistant session ([Claude Code](https://claude.com/claude-code)) that carries on from your last conversation, and a command window already in the right folder.
+- **Know what is open and what needs you.** Open projects are marked, and a Status column says whether the assistant is working, waiting for you, or done, with a notification when it needs you.
+- **See where each project stands.** Last activity, whether you have unsaved work, and a link to the project's copy on GitHub. One window lists the pull requests and issues waiting for you across all of them.
+- **Free up disk space without losing work.** It finds projects you no longer use, checks that everything is safely stored elsewhere (or zips what is not), and shows exactly what it will delete before it does.
+- **Keep your tools within reach.** Open a project in your editor, create its GitHub repository, and line up all your windows with one hotkey.
+
+A *project* here is just a folder. A *remote* is the copy of a project kept on a site such as GitHub. A *terminal window* is the text window where commands and Claude Code run (this app uses [Windows Terminal](https://aka.ms/terminal)).
+
+## Get started
+
+You need Windows 10 or 11 with Windows Terminal, Claude Code, [Git](https://git-scm.com/download/win) and [Visual Studio Code](https://code.visualstudio.com/) installed ([full requirements](#install-update-and-remove)).
+
+1. Download **Source code (zip)** from the [latest release](https://github.com/dstaulcu/workspace-wrangler/releases/latest) and extract it somewhere permanent, for example `C:\tools\workspace-wrangler`.
+2. In that folder, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Shortcut.ps1`. A **Workspace Wrangler** shortcut appears on your Desktop.
+3. Double-click it. The first time, it asks where your projects live (it suggests folders your tools already use). Select some projects and press **Launch**.
+
+No wish to install anything yet? Run `.\tools\New-DemoWorkspace.ps1 -Launch` for a throwaway workspace of fake projects that removes cleanly with `-Remove`.
 
 ## Take a look
 
@@ -23,21 +35,6 @@ A small picker that lists your project folders (newest activity first) and opens
 ![Three color-coded Windows Terminal windows cascaded so every title bar shows](docs/images/cascade.png)
 
 More in the [tour](docs/tour.md). To try it without pointing it at your own projects, run `.\tools\New-DemoWorkspace.ps1 -Launch`: it builds a throwaway workspace of fake projects with its own settings, and removes cleanly with `-Remove`.
-
-## Install
-
-**Requirements:** Windows 10/11, [Windows Terminal](https://aka.ms/terminal), the built-in Windows PowerShell 5.1, [Claude Code](https://claude.com/claude-code) (`claude` on PATH), [Git](https://git-scm.com/download/win) and [Visual Studio Code](https://code.visualstudio.com/). The installer checks for Git and VS Code and stops with instructions if either is missing. Optional: `gh` / `glab` / `az` only for creating remote repositories.
-
-1. Download **Source code (zip)** from the [latest release](https://github.com/dstaulcu/workspace-wrangler/releases/latest) and extract it somewhere permanent (for example `C:\tools\workspace-wrangler`). Or clone: `git clone https://github.com/dstaulcu/workspace-wrangler.git`.
-2. In that folder, run:
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Shortcut.ps1
-   ```
-   This puts one **Workspace Wrangler** shortcut on your Desktop. To pin it to the taskbar, add `-StartMenu`: it also creates a Start Menu shortcut, and right-click > **Pin to taskbar** there gives a taskbar button with the Wrangler icon (Windows has no supported way for a script to pin for you). Run it again after updating from an older version so the shortcut carries the icon identity.
-3. Double-click **Workspace Wrangler**. Each subfolder of your projects folder is a project (you can use several folders; they merge into one list). The first time, the picker asks where your projects live: it suggests the folders your tools already use (where you opened projects in Claude Code or VS Code, found by reading their local history files; nothing is sent anywhere) and common ones such as `~\source\repos` or `~\src`, or you can **Browse...** to any folder, and it remembers the answer. Change them later under **Settings > Projects folders...**.
-
-To try it without installing: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Start-App.ps1`.
-**Update:** the picker offers new releases itself (see below). **Uninstall:** `.\Uninstall-App.ps1` (add `-WhatIf` to preview, `-RemoveSettings` to also delete settings).
 
 ## Using the picker
 
@@ -99,7 +96,7 @@ The ledger is a small aggregate, so the raw files are only needed until they hav
 
 **Settings > Claude Code data health...** shows how long Claude Code keeps its session history (default 30 days, then it deletes them) and whether telemetry is on (names only, never endpoints). It explains what each retention length means for cost, resuming old sessions and any future usage review (see the [data flow](docs/data-flow.md)), and, only after you confirm and with a `settings.json.bak` backup, can set that one key. It never changes telemetry.
 
-## Claude status (optional)
+## Claude status
 
 The **Status** column is on by default (turn it off under **Settings > Show Claude status**). It says what Claude is doing in each open project: **working**, **needs you** (waiting for a permission, an answer or a plan approval, shown in bold orange) or **done** (finished its turn). Hover a value for when it changed and what Claude is waiting for, pick **Needs you (Claude)** in the state dropdown to see only those, and click the column header to sort the waiting ones to the top. Once a project is no longer open, the column says how its last Claude session ended: **exited** (you exited Claude normally), **closed** (the window was closed between turns, so nothing was in progress) or **ended mid-turn** (in orange: Claude was still working or waiting when the session stopped, for example because the window was closed or the process was killed, so check its last turn before you continue it). Hover it for when it ended, and pick **Ended mid-turn (Claude)** in the state dropdown to see only those. While the picker is open (it can be minimized), a Windows notification tells you when a project needs you or is done, unless its terminal is already in front; click the notification to jump to that project's Claude tab. **Settings > Notify when a project needs you** turns just the notifications off.
 
@@ -140,11 +137,63 @@ The detail pane lists the folders a build can recreate inside each project (`nod
 
 Select a project to see its items (the ones that need you first, in orange); double-click an item to open it in the browser, or a project to open its repository. Nothing is asked until you open the window; **Check again** repeats it. It only reads: `gh pr list` and `gh issue list`, four projects at a time. Only GitHub remotes are checked (others show "Not on GitHub"); a repository you cannot see shows "Cannot read" with GitHub's message when you hover. `-RemoteScan` prints the same as JSON without a window.
 
-## Updates
+## For administrators
+
+Everything below is about installing, configuring and supporting the app for yourself or others. It assumes you have read the sections above.
+
+### Install, update and remove
+
+**Requirements:** Windows 10/11, [Windows Terminal](https://aka.ms/terminal), the built-in Windows PowerShell 5.1, [Claude Code](https://claude.com/claude-code) (`claude` on PATH), [Git](https://git-scm.com/download/win) and [Visual Studio Code](https://code.visualstudio.com/). The installer checks for Git and VS Code and stops with instructions if either is missing (`-SkipPrereqCheck` skips that). Optional: `gh` / `glab` / `az` for creating remote repositories, and `gh` for the [remote audit](#remote-audit-pull-requests-and-issues-waiting-on-you).
+
+1. Download **Source code (zip)** from the [latest release](https://github.com/dstaulcu/workspace-wrangler/releases/latest) and extract it somewhere permanent (for example `C:\tools\workspace-wrangler`). Or clone: `git clone https://github.com/dstaulcu/workspace-wrangler.git`.
+2. In that folder, run:
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Shortcut.ps1
+   ```
+   This puts one **Workspace Wrangler** shortcut on your Desktop. To pin it to the taskbar, add `-StartMenu`: it also creates a Start Menu shortcut, and right-click > **Pin to taskbar** there gives a taskbar button with the Wrangler icon (Windows has no supported way for a script to pin for you). Run it again after updating from an older version so the shortcut carries the icon identity.
+3. Double-click **Workspace Wrangler**. Each subfolder of your projects folder is a project (you can use several folders; they merge into one list). The first time, the picker asks where your projects live: it suggests the folders your tools already use (where you opened projects in Claude Code or VS Code, found by reading their local history files; nothing is sent anywhere) and common ones such as `~\source\repos` or `~\src`, or you can **Browse...** to any folder, and it remembers the answer. Change them later under **Settings > Projects folders...**.
+
+To try it without installing: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Start-App.ps1`.
+
+**Update:** the picker offers new releases itself (see [Updates](#updates)). **Remove:** `.\Uninstall-App.ps1` removes the shortcuts and stops the picker (add `-WhatIf` to preview, `-RemoveSettings` to also delete the settings folder).
+
+### Settings and defaults
+
+Settings live outside the install folder, in `~\.config\workspace_app\`, so updates never touch them. See [Configuration](#configuration) for precedence and the [full reference](docs/configuration.md). The ones that matter most:
+
+| Setting | Default | What it controls |
+|---|---|---|
+| `roots` / `root` | asked on first run (`C:\code` if unset) | The folders whose subfolders are your projects |
+| `showStatus`, `statusNotify` | **on**, **on** | The Status column and the "needs you / done" notifications |
+| `showCost` | **off** | The estimated Claude Code cost column (turn on under Settings) |
+| `checkForUpdates` | **on** | Look for a newer release at startup, at most every `updateCheckHours` (24) |
+| `cleanupDays`, `cleanupParallel` | 90, 3 | Idle days before a project is offered for deleting its local copy; folders deleted at once |
+| `quotaGB`, `quotaFiles` | **unset** | Your home folder quota, shown in the disk usage audit |
+| `archiveFolder` | **empty** | Empty = a zip next to its project; set it to collect zips elsewhere |
+| `theme`, `zoom` | `system`, 100 | Light or dark (follows Windows) and window size in percent |
+| `hotkey` | `Ctrl+Alt+W` | Cascade all workspace windows while the picker is open (empty = off) |
+| `shell`, `diff`, `tabColors` | on | A shell tab with `git status`, and color-coded tabs |
+| `defaultBranch` | `main` | Branch name for new repositories the app creates |
+
+**Off or unset by default:** project cost, the quota numbers, the archive folder, extra Claude arguments, and any change to Claude Code's own settings. The remote audit and the disk audits do nothing until you open them.
+
+### Permissions, data and what leaves the machine
+
+The app runs as you. It needs no administrator rights and never changes the registry (it only reads Windows' light or dark setting). While the picker is open it registers one global hotkey, reads the titles of your Windows Terminal tabs (Windows UI Automation) to tell which projects are open, and shows Windows notifications. The Desktop shortcut and the Status hooks start PowerShell with `-ExecutionPolicy Bypass` for the app's own scripts only.
+
+| | What |
+|---|---|
+| **Reads** | Your project folders (names, file times, git state through `git`). Claude Code's local files under `~\.claude` (whether a project has conversation history, which paths its settings and plugins refer to, and, only if cost is on, token counts). Other projects' `.claude\settings.json` and `.mcp.json`, to avoid deleting a folder something points at. On first run, VS Code and Claude Code history files, only to suggest project folders. |
+| **Writes** | The settings folder `~\.config\workspace_app\`: `config.json`, `presets.json`, `state.json` (last session, update check), `layouts.json`, `status-hooks.json` and `status\` (one tiny file per project), `app.log`, `costs.json` (only with cost on), `backup\` (after an update). Shortcuts when you run the installer. Zip files when you archive a project. |
+| **Changes outside its own folders, only after you confirm** | A project folder: `git init`, adding a remote, `git push` of the current branch (never forced), renaming a branch or a folder, creating a project, deleting a local copy. `cleanupPeriodDays` in `~\.claude\settings.json` (the one-time "keep Claude Code history?" question or the data health dialog), with a `.bak` backup and only that key. |
+| **Leaves the machine** | The update check: one read of the public release list at `api.github.com`, at most daily (off with `checkForUpdates: false`); the update download only when you click **Update now**. Read-only `git ls-remote` to a project's own remote when you check a folder before deleting it. `gh`, `glab` or `az` calls when you create a remote, and read-only `gh` queries only when you open the remote audit. |
+| **Never sent** | Project names and paths, the Status files, cost figures, anything from your Claude conversations. The Claude Code sessions the app opens talk to Anthropic exactly as they would if you started them yourself; the app only adds a `--settings` file with hooks that write the local Status files. |
+
+### Updates
 
 On startup the picker checks GitHub **releases** (at most daily, without slowing startup; nothing happens until a release is published). When a newer one exists you can click **What's new**, **Update now** (in place, with backup and rollback; settings are kept) or **Skip this version**. After an update it offers to open the [changelog](CHANGELOG.md), which is also under **Settings > Changelog**. Turn the check off with `checkForUpdates: false`.
 
-## Command line
+### Command line
 
 Handy for per-project shortcuts and quick checks (no picker; open projects are focused instead of launched again):
 
@@ -156,17 +205,209 @@ powershell.exe -NoProfile -File $s -Focus a              # raise a's open tab
 powershell.exe -NoProfile -File $s -Cascade              # cascade all open workspaces
 powershell.exe -NoProfile -File $s -List                 # projects as JSON
 powershell.exe -NoProfile -File $s -CleanupScan          # projects whose local copy could be deleted, checked against their remotes (JSON, deletes nothing)
+powershell.exe -NoProfile -File $s -RemoteScan           # open pull requests and issues that need you, per GitHub remote (JSON, read-only)
 ```
 
 Also: `-All -Top N`, `-Root`, `-Filter`, `-Fresh`, `-NoShell`, `-NoDiff`, `-NoColor`, `-Picker Grid`, `-Window <id>`, `-CheckUpdate`.
 
-## Configuration
+### Configuration
 
 Settings live outside the repo in `~\.config\workspace_app\` (`config.json` global defaults, `presets.json` per-project tabs and arguments, `state.json` and `layouts.json` written for you), so updates never touch them. Precedence: command-line switch > per-project preset > `config.json`. Full reference with every key: **[docs/configuration.md](docs/configuration.md)**; JSON schemas give editors hover help.
 
-## Safety
+### Safety
 
-Launching never modifies your projects; the app writes only its own files in the settings folder. The only network calls are the update check (one read of the public releases list), the Git actions you confirm (create remote, push) and, only when you open **Settings > Remote audit...**, read-only `gh` queries for open pull requests and issues. The **Git** menu, **New project**, **Rename project** and **Delete local copy** are the only things that change your files, and only after you confirm (deleting asks you to confirm in a window that shows the exact command, never deletes anything with unsaved or unpushed work, and re-checks right before it runs); it uses your existing `gh` / `glab` / `az` sign-in and never sees a token.
+Launching never modifies your projects; the app writes only its own files in the settings folder. The only network calls are the update check (one read of the public releases list), read-only `git ls-remote` when you check a folder before deleting it, the Git actions you confirm (create remote, push) and, only when you open **Settings > Remote audit...**, read-only `gh` queries for open pull requests and issues. The **Git** menu, **New project**, **Rename project** and **Delete local copy** are the only things that change your files, and only after you confirm (deleting asks you to confirm in a window that shows the exact command, never deletes anything with unsaved or unpushed work, and re-checks right before it runs); it uses your existing `gh` / `glab` / `az` sign-in and never sees a token.
+
+### Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| Double-clicking the shortcut shows no new window | The picker may already be open: starting it again raises the existing one, even from behind other windows. |
+| The installer stops with a message about Git or VS Code | Install the missing program, or rerun with `-SkipPrereqCheck` if you will not use it. |
+| The Claude tab says `claude` is not recognized | Claude Code is not on PATH. Install it, open a new terminal, and check `claude --version`. |
+| A project that is open is not marked open, or **Switch** cannot find it | The app finds projects by tab titles `cc:<project>` and `sh:<scope>` in Windows Terminal. Do not rename those tabs; press **Refresh**. |
+| The Status column is blank for a project | Status shows after the project is (re)launched from the app, because the hooks load at launch. Check **Settings > Show Claude status** is on. |
+| The hotkey does nothing | Another program owns that key; the status bar says so. Set a different `hotkey` in `config.json`. |
+| Delete or archive says **Blocked** | The row says why: uncommitted or unpushed work, an open terminal tab, or something in Claude Code that points at the folder. Fix that, or **Fetch + check again**. Details under [Free up disk space](#free-up-disk-space). |
+| Rename fails | Close the project's terminal tabs first; Windows cannot rename a folder that is in use. |
+| Remote audit says "Cannot read" or that `gh` was not found | Install the [GitHub CLI](https://cli.github.com), run `gh auth login`, press **Check again**. Hover a row for GitHub's own message. |
+| An update fails | A git clone with uncommitted changes must be committed or stashed first. Otherwise the old files are in `~\.config\workspace_app\backup\v<version>`; a failed copy is rolled back automatically. |
+| Something else is wrong | **Settings > Open the log**, and **Settings > Copy diagnostics (for an issue report)**. To start over, `.\Uninstall-App.ps1 -RemoveSettings`. |
+
+## For developers
+
+Everything here is for people changing the code. Details that a change must respect are in [CLAUDE.md](CLAUDE.md).
+
+### How it works
+
+One PowerShell script (`Start-App.ps1`, Windows PowerShell 5.1) runs a short pipeline. The picker is WinForms; helpers run in background runspaces or their own processes so the window never waits.
+
+```mermaid
+flowchart LR
+  C["config.json, presets.json, state.json"] --> D["Discover project folders<br/>under the roots"]
+  D --> L["Last active per project<br/>(git commit, else newest file)"]
+  L --> S["Sort, newest first"]
+  S --> P["Pick: WinForms picker,<br/>or switches like -Project"]
+  P --> A["Build one wt argument string<br/>per project"]
+  A --> W["Start-Process wt.exe"]
+```
+
+**Launching a project.** Projects that already have `cc:` / `sh:` tabs are raised instead of launched twice.
+
+```mermaid
+sequenceDiagram
+  actor U as User
+  participant P as Show-FormsPicker
+  participant L as Invoke-Launch
+  participant T as Get-RunningNames
+  participant W as wt.exe
+  U->>P: select projects, press Launch
+  P->>L: selected rows
+  L->>T: which projects have cc and sh tabs open?
+  T-->>L: open project names (UI Automation)
+  L->>L: for each closed project read its preset, build one wt command
+  L->>W: Start-Process, one new window per project
+  W->>W: Claude tab runs claude (--continue if there is history) with --settings status-hooks.json
+  W->>W: shell tab runs git status and git diff --stat
+  L->>L: Switch-ToProject raises the already-open ones
+  L->>P: remember this launch in state.json
+```
+
+**Claude status.** The hooks file is rewritten by `Initialize-StatusHooks` on each launch; a hook can never block Claude (the script always exits 0).
+
+```mermaid
+sequenceDiagram
+  actor U as User
+  participant C as claude
+  participant H as Write-ClaudeStatus.ps1
+  participant F as status folder
+  participant P as Show-FormsPicker
+  U->>C: sends a prompt
+  C->>H: UserPromptSubmit hook, state working
+  H->>F: write status file for the project
+  C->>H: Notification or AskUserQuestion hook, state waiting
+  H->>F: write needs you
+  C->>H: Stop hook, state done
+  H->>F: write done
+  P->>F: timer reads files (Get-ClaudeStatusMap)
+  P->>U: Status column and Windows notification
+  C->>H: SessionEnd hook, state ended (clean or cut short)
+```
+
+**Delete local copy.** `Get-CleanupAssessment` is the only place that decides; the dialogs only show its answer. Everything it calls must be in the `$fns` list of `Start-CleanupAnalysis`.
+
+```mermaid
+sequenceDiagram
+  actor U as User
+  participant P as Show-CleanupDialog
+  participant A as Get-CleanupAssessment
+  participant G as git and Claude files
+  participant D as Start-CleanupDelete
+  U->>P: right-click, Delete local copy
+  P->>A: assess the folder (runspace pool)
+  A->>G: status, stash, branches, read-only ls-remote, references by path
+  A-->>P: Safe, Review or Blocked with reasons
+  P->>U: Show-CleanupConfirmDialog, exact command and restore command
+  U->>P: tick the box, press Delete
+  P->>A: assess again, plus a rename probe for locks
+  P->>D: cmd.exe rmdir /s /q on the long-path form
+  D-->>P: finished, folder checked to be gone
+  P->>P: log the command and how to restore
+```
+
+**Archive first.** A zip is built and proven before the normal delete flow runs. `WoZip` only reads the project.
+
+```mermaid
+sequenceDiagram
+  actor U as User
+  participant P as Show-CleanupDialog
+  participant Z as WoZip (own thread)
+  participant A as Get-CleanupAssessment
+  U->>P: Archive selected
+  P->>Z: Start-ArchiveJob (project, zip path)
+  Z->>Z: write name.zip.partial, skip links
+  Z->>Z: read every entry back, re-count files, bytes, newest time
+  Z-->>P: verified, rename to name.zip
+  P->>A: assess with -ArchivedTo the zip
+  A-->>P: Safe (data checks become notes)
+  U->>P: Delete selected, then the delete flow above
+```
+
+**Remote audit.** On demand only, read-only, GitHub only.
+
+```mermaid
+sequenceDiagram
+  actor U as User
+  participant P as Show-RemoteAuditDialog
+  participant R as Start-RemoteAudit pool
+  participant GH as gh CLI
+  participant G as GitHub
+  U->>P: Settings, Remote audit
+  P->>R: remotes of the listed projects
+  R->>GH: gh api user (who am I)
+  GH->>G: request
+  R->>GH: gh pr list and gh issue list per remote, four at a time
+  GH->>G: request
+  R-->>P: Receive-RemoteAudit results (Get-RemoteAuditInfo)
+  P->>U: needs attention first, items below
+  U->>P: double-click an item, opens in the browser
+```
+
+**Update check.** The only request the app makes by itself.
+
+```mermaid
+sequenceDiagram
+  actor U as User
+  participant P as Show-FormsPicker
+  participant G as api.github.com
+  participant I as Install-Update
+  P->>G: Start-UpdateCheck, async release list (at most daily)
+  G-->>P: Complete-UpdateCheck, newer release or none
+  P->>U: What's new, Update now, Skip this version
+  U->>P: Update now
+  P->>I: release zip (or git fetch and fast-forward in a clone)
+  I->>I: back up replaced files to backup, copy new files, roll back on error
+  I-->>P: Restart-App
+```
+
+The cost feature's flow (Claude Code session files, the scanner and `costs.json`) is in [docs/data-flow.md](docs/data-flow.md).
+
+### Repo layout
+
+| Path | What it is |
+|---|---|
+| `Start-App.ps1` | Everything: discovery, picker, launching, audits, updates. File names carry no product branding; names and links shown in the app come from `assets/brand.json` |
+| `Start-WorkspaceWrangler.ps1`, `Uninstall-WorkspaceWrangler.ps1` | Tiny stubs that forward to the current scripts, for old shortcuts (remove in v2) |
+| `Install-Shortcut.ps1`, `Uninstall-App.ps1` | Create and remove the shortcuts |
+| `Write-ClaudeStatus.ps1` | The Claude Code hook behind the Status column |
+| `config.example.json`, `presets.example.json`, `*.schema.json` | Templates (the Settings menu copies them into place) and JSON schemas |
+| `assets/` | Icon, concept art and the images derived from it, `brand.json`, `model-prices.json` |
+| `tools/` | `New-DemoWorkspace.ps1` (fake projects for trying it and for screenshots), icon and art generators, `release-install.md` |
+| `docs/` | `configuration.md`, `data-flow.md`, `tour.md`, `concept-art.md`, `images/` |
+
+### Build and test
+
+There is nothing to build and no test suite. Always use Windows PowerShell 5.1 (`powershell.exe`), not `pwsh`. Verify a change with the switches that print instead of acting, and with temporary repositories (never against real folders when testing deletion):
+
+```powershell
+$s = '.\Start-App.ps1'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -List                          # projects as JSON
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Project a,b -DryRun           # the wt command, not run
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -CleanupScan                   # delete assessment, read-only
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -RemoteScan                    # pull requests and issues, read-only
+powershell.exe -NoProfile -Command '$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\Start-App.ps1",[ref]$null,[ref]$e);$e.Count'   # parse errors
+```
+
+Try the picker itself on fake data with `.\tools\New-DemoWorkspace.ps1 -Launch`. The wt quoting rules, the WinForms closure rules and the theme rules are the fragile parts; they are written down in [CLAUDE.md](CLAUDE.md).
+
+### Release process
+
+1. Bump `$AppVersion` at the top of `Start-App.ps1`.
+2. Move `CHANGELOG.md`'s **Unreleased** entries under the new version heading. Start each entry with a one-line summary a non-developer can follow, then the technical detail.
+3. Compare the repository description, this README and its diagrams with the changes since the last tag, and fix whatever is now wrong or missing.
+4. Merge through a pull request, then tag `vX.Y.Z` (no suffix) and publish a normal GitHub release (not a pre-release). The notes are the changelog section plus `tools/release-install.md`.
+
+The picker's update check compares `$AppVersion` with the latest release tag, so a release that is not tagged and published is never offered.
 
 ## More
 

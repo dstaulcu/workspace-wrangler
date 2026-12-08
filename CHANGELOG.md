@@ -4,6 +4,13 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## Unreleased
+
+### Changed
+- **The README now reads in layers: everyday use first, then administrators, then developers.** Each layer makes sense without the ones below it.
+  - Top: a one-sentence summary, what it does in everyday words, and three steps to get started. Administrators get install, update and remove, a settings table with defaults (and what is off by default), a table of what the app reads, writes and sends, and troubleshooting. Developers get the pipeline, six sequence diagrams (launch, Claude status, delete, archive, remote audit, update check), the repo layout, test commands and the release process.
+  - Corrected: Delete no longer needs a typed phrase (a tick box), the Status column is no longer called optional, `-RemoteScan` is listed with the other switches, and `statusNotify` is in the settings reference. Settings folder name fixed in `CLAUDE.md` (`workspace_app`).
+
 ## 1.19.1 - 2026-12-05
 
 ### Fixed
