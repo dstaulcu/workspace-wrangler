@@ -28,6 +28,7 @@
   "theme": "system",
   "zoom": 100,
   "cleanupDays": 90,
+  "archiveIdleDays": 7,
   "cleanupParallel": 3,
   "quotaGB": 0,
   "quotaFiles": 0,

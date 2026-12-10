@@ -4,6 +4,12 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.21.0 - 2026-12-10
+
+### Added
+- **Batch archive: select every idle project.** The Disk usage audit window has a days box and a **Select idle projects** button that selects all projects not used for that many days (default 7, setting `archiveIdleDays`, remembered from the window) that can be archived or deleted; then use Archive selected... or Archive, then delete... Nothing runs by itself.
+- **Archive and delete in one step.** The Free up space and Disk usage audit windows have an **Archive, then delete...** button: it zips the selected folders, verifies the zips, then opens the usual delete confirmation for the ones that became safe. Nothing is deleted before you confirm there, and every existing check still runs.
+
 ## 1.20.2 - 2026-12-10
 
 ### Fixed
