@@ -113,6 +113,25 @@ try {
     $frm.Controls.AddRange(@($lab, $tb, $btn, $ck, $lvx)); Set-AccessibleNames $frm 'Things'
     Assert ($tb.AccessibleName -eq 'Filter' -and $btn.AccessibleName -eq 'Launch' -and $ck.AccessibleName -eq 'Any age') 'buttons, check boxes and edit fields get names' "$($tb.AccessibleName)/$($btn.AccessibleName)/$($ck.AccessibleName)"
     $frm.Dispose()
+    Section 'fast git reads match git itself'
+    Import-Functions 'ConvertTo-RemoteWebUrl', 'Get-GitInfo', 'Get-GitFastInfo', 'Get-GitHeadSha', 'Get-LaCache', 'Initialize-LaCache', 'Save-LaCache', 'Get-LastActive'
+    $fr = Join-Path $work 'fastrepo'; New-Item -ItemType Directory $fr | Out-Null
+    & git -C $fr init -q -b main; 'x' | Set-Content "$fr\f.txt"; & git -C $fr add . ; & git -C $fr -c user.name=t -c user.email=t@t commit -q -m one
+    & git -C $fr remote add origin https://github.com/o/r.git; & git -C $fr remote add other git@gitlab.com:o/r2.git
+    Assert ((Get-GitHeadSha $fr) -eq (& git -C $fr rev-parse HEAD)) 'HEAD hash read from the .git folder matches git'
+    & git -C $fr pack-refs --all
+    Assert ((Get-GitHeadSha $fr) -eq (& git -C $fr rev-parse HEAD)) '... also when refs are packed'
+    $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native command's stderr into an error under Stop
+    $a = Get-GitInfo $fr -NoFast | ConvertTo-Json -Compress; $b = Get-GitInfo $fr | ConvertTo-Json -Compress
+    Assert ($a -eq $b -and $b -match 'github.com/o/r') 'Get-GitInfo gives the same answer without spawning git for remotes' "$a | $b"
+    $NoiseDirs = @(); $MaxScanFiles = 10; $MaxScanDepth = 1
+    Initialize-LaCache (Join-Path $work 'facts-cache.json')
+    $d1 = Get-LastActive $fr; Save-LaCache
+    Assert ((Test-Path (Join-Path $work 'facts-cache.json')) -and ((Get-LaCache).Count -eq 1)) 'the commit time is remembered by hash'
+    Initialize-LaCache (Join-Path $work 'facts-cache.json'); (Get-LaCache)[(Get-GitHeadSha $fr)] = 86400   # a poisoned entry proves the cache is what answers
+    Assert ((Get-LastActive $fr) -eq [DateTimeOffset]::FromUnixTimeSeconds(86400).LocalDateTime) 'a cached hash is answered without running git'
+    $wt = Join-Path $work 'wt'; & git -C $fr worktree add -q $wt -b side 2>$null
+    Assert ($null -eq (Get-GitHeadSha $wt) -and $null -eq (Get-GitFastInfo $wt)) 'a worktree (.git is a file) falls back to git'
     Section 'command line on a demo workspace'
     $demo = Join-Path $work 'demo'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tools\New-DemoWorkspace.ps1') -Path $demo | Out-Null

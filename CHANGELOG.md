@@ -7,6 +7,7 @@ version when you release.
 ## Unreleased
 
 ### Changed
+- **Faster startup on large folders.** The picker now reads each repository's remote and default branch straight from its .git folder and remembers commit times in acts-cache.json (in the settings folder), so an unchanged repo costs one git call instead of four. A 1,000-project test workspace went from 40 s to 21 s for a second start. Delete acts-cache.json to rebuild it.
 - **One row per archived project.** Several zips of the same project now show as one row ("name (archived, 3 zips)"); Restore uses the newest, Remove archive sends all of them to the Recycle Bin.
 - **Restore no longer freezes the window.** It runs in the background and the status line shows progress.
 - **Safer startup and updates.** Every git call the app makes on your folders now ignores a repository's own fsmonitor setting, and an update refuses a release zip that contains unsafe paths. Restore, Remove archive and several background failures are now written to `app.log`.

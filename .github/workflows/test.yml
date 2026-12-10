@@ -14,8 +14,7 @@ jobs:
           git config --global user.email ci@example.invalid
           git config --global user.name ci
           .\tests\Invoke-Tests.ps1
-      - name: Static analysis (errors only; informational until a baseline is known)
-        continue-on-error: true
+      - name: Static analysis (errors only)
         shell: powershell
         run: |
           Install-Module PSScriptAnalyzer -Force -Scope CurrentUser -SkipPublisherCheck
