@@ -7,8 +7,8 @@
     * Stops running Workspace Wrangler pickers (the hidden PowerShell the shortcut starts).
     * Deletes Desktop shortcuts that launch Start-App.ps1 (or its old names,
       Start-WorkspaceWrangler.ps1 and Start-WorkspaceOrchestrator.ps1), including per-project shortcuts made with Install-Shortcut -Project.
-    * With -RemoveSettings, deletes ~\.config\workspace_app (config, presets, state, saved layouts, update
-      backups) and the older ~\.config\workspace_wrangler / workspace_picker folders if they are still there. Without it, settings are kept
+    * With -RemoveSettings, deletes the settings folder ~\.config\workspace-wrangler (config, presets, state, saved layouts, update
+      backups) and the older workspace_app / workspace_wrangler / workspace_picker folders if they are still there. Without it, settings are kept
       so a reinstall picks up where you left off.
     * Never deletes this program folder; it prints that last step for you. Terminals and projects are never touched.
 .PARAMETER RemoveSettings  Also delete the settings folder(s).
@@ -50,7 +50,12 @@ foreach ($f in @(Get-ChildItem -LiteralPath $Folder, $StartMenuFolder -Filter '*
 }
 
 # 3. Settings (opt-in).
-$dirs = @((Join-Path $env:USERPROFILE '.config\workspace_app'), (Join-Path $env:USERPROFILE '.config\workspace_wrangler'), (Join-Path $env:USERPROFILE '.config\workspace_picker'))
+# The settings folder is named after the brand (same rule as Start-App.ps1); older versions used workspace_app, workspace_wrangler, workspace_picker.
+$brandName = 'Workspace Wrangler'; $brandFolder = ''
+try { $b = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'assets\brand.json') -Raw -ErrorAction Stop | ConvertFrom-Json; if ($b.name) { $brandName = [string]$b.name }; if ($b.configFolder) { $brandFolder = [string]$b.configFolder } } catch { }
+$folderName = $(if ($brandFolder) { $brandFolder } else { $brandName.ToLowerInvariant() -replace '[^a-z0-9]+', '-' }).Trim('-')
+if (-not $folderName) { $folderName = 'workspace-wrangler' }
+$dirs = @($folderName, 'workspace_app', 'workspace_wrangler', 'workspace_picker' | Select-Object -Unique | ForEach-Object { Join-Path $env:USERPROFILE (Join-Path '.config' $_) })
 foreach ($d in $dirs) {
     if (-not (Test-Path -LiteralPath $d)) { continue }
     if ($RemoveSettings) {

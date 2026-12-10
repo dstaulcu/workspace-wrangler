@@ -14,7 +14,7 @@
       -All [-Top N]              launch the N most recent (default 15)
       add -DryRun to print the wt command line instead of launching
 
-    Settings live in ~\.config\workspace_app\: config.json (defaults; switches/parameters override it),
+    Settings live in ~\.config\workspace-wrangler\ (named after the brand): config.json (defaults; switches/parameters override it),
     presets.json (per-project overrides) and state.json (last launched projects).
 
 .PARAMETER Root       Folder whose immediate subfolders are projects.
@@ -69,7 +69,7 @@ $script:StartClock = [System.Diagnostics.Stopwatch]::StartNew(); $script:StartMa
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
 try {
     $b = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'assets\brand.json') -Raw -ErrorAction Stop | ConvertFrom-Json
-    foreach ($k in @('name', 'shortName', 'tagline', 'repo')) { if ($b.$k) { $AppBrand[$k] = [string]$b.$k } }
+    foreach ($k in @('name', 'shortName', 'tagline', 'repo', 'configFolder')) { if ($b.$k) { $AppBrand[$k] = [string]$b.$k } }
 } catch { }
 $AppName = $AppBrand.name; $AppShortName = $AppBrand.shortName; $AppTagline = $AppBrand.tagline; $AppRepo = $AppBrand.repo
 $cfg = @{
@@ -84,19 +84,22 @@ $cfg = @{
     cleanupDays = 90; archiveIdleDays = 7; cleanupParallel = 3; quotaGB = 0; quotaFiles = 0; archiveFolder = ''   # Free up space: idle days before a project is offered for local deletion; folders deleted at once
 }
 # Settings live outside the repo so they survive updates; files from older versions are moved over once.
-$ConfigDir = Join-Path $env:USERPROFILE '.config\workspace_app'
+# The folder is named after the brand ("Workspace Wrangler" -> ~\.config\workspace-wrangler) so a user can tell whose it is; brand.json "configFolder" overrides it.
+$ConfigFolderName = $(if ($AppBrand.configFolder) { [string]$AppBrand.configFolder } else { ([string]$AppBrand.name).ToLowerInvariant() -replace '[^a-z0-9]+', '-' }).Trim('-')
+if (-not $ConfigFolderName) { $ConfigFolderName = 'workspace-wrangler' }
+$ConfigDir = Join-Path $env:USERPROFILE (Join-Path '.config' $ConfigFolderName)
 # WORKSPACE_APP_CONFIG points the app at a different settings folder (used by tools/New-DemoWorkspace.ps1; handy for a portable or throwaway setup).
 $ConfigOverride = [bool]$env:WORKSPACE_APP_CONFIG
 if ($ConfigOverride) { $ConfigDir = $env:WORKSPACE_APP_CONFIG }
-# Earlier versions kept settings in ~\.config\workspace_wrangler (and before that workspace_picker): carry the newest one over once (read it in place during -DryRun).
+# Earlier versions kept settings in ~\.config\workspace_app (1.2x), workspace_wrangler and workspace_picker: carry the newest one over once (read it in place during -DryRun).
 # Only the interactive picker copies them (the folder is left in place as a backup, so an older picker still running is not
 # broken); -DryRun and the command-line switches just read the old folder in place. Runs when the new folder has none of our files yet.
 $hasOwn = @('config.json', 'state.json', 'presets.json', 'layouts.json' | Where-Object { Test-Path -LiteralPath (Join-Path $ConfigDir $_) }).Count -gt 0
 if (-not $hasOwn -and -not $ConfigOverride) {
     $readOnlyRun = $DryRun -or $List -or $CleanupScan -or $RemoteScan -or $All -or $CheckUpdate -or $Cascade -or [bool]$Focus -or ($Project.Count -gt 0)
-    foreach ($legacyName in 'workspace_wrangler', 'workspace_picker') {
+    foreach ($legacyName in 'workspace_app', 'workspace_wrangler', 'workspace_picker') {
         $legacyDir = Join-Path $env:USERPROFILE (Join-Path '.config' $legacyName)
-        if (-not (Test-Path -LiteralPath $legacyDir)) { continue }
+        if ($legacyName -eq $ConfigFolderName -or -not (Test-Path -LiteralPath $legacyDir)) { continue }
         if ($readOnlyRun) { $ConfigDir = $legacyDir }
         else {
             try { New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null; Copy-Item -Path (Join-Path $legacyDir '*') -Destination $ConfigDir -Recurse -ErrorAction Stop }
@@ -2155,7 +2158,7 @@ function Get-UpdateInfo([bool]$IgnoreSkip = $false) {
 }
 
 # Applies the update in place: git fast-forward for a clone, otherwise download + copy over the install folder.
-# Settings live in ~\.config\workspace_app, so they are untouched. Returns @{ Ok; Message }.
+# Settings live in the brand-named folder under ~\.config, so they are untouched. Returns @{ Ok; Message }.
 function Install-Update($Info, [string]$Dir = $PSScriptRoot, [string]$Cfg = $ConfigDir, [string]$Ver = $AppVersion) {
     try {
         if (Test-Path -LiteralPath (Join-Path $Dir '.git')) {
