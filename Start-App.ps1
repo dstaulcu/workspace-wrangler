@@ -4671,8 +4671,20 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $status.Text = "Removed $($gone.Count) archived project(s) (zips moved to the Recycle Bin)." + $(if ($failed.Count) { " $($failed.Count) could not be removed: " + ($failed -join '; ') } else { '' })
     }.GetNewClosure()
     # Restore an archived project from its zip (listed under "Archived (zip)"): extract next to where it was, check the file count, never delete the zip.
+    $restoreTimer = New-Object System.Windows.Forms.Timer; $restoreTimer.Interval = 250
+    $restoreTimer.Add_Tick({
+        $job = $ctx.RestoreJob; if (-not $job) { $restoreTimer.Stop(); return }
+        $a = $ctx.RestoreInfo.A; $dest = $ctx.RestoreInfo.Dest
+        if (-not $job.Done) { $status.Text = "Restoring $($a.Top): $($job.Files) of $($job.TotalFiles) file(s)..."; return }
+        $restoreTimer.Stop(); $ctx.RestoreJob = $null; $ctx.Restoring = $false; $ctx.Busy = $false
+        & $Actions.Log $(if ($job.Error) { "Restore of $($a.Zip) failed: $($job.Error)" } else { "Restore: $($job.Files) file(s) restored to $dest; the zip was kept." })
+        if ($job.Error) { $status.Text = "Could not restore: $($job.Error)"; [void][System.Windows.Forms.MessageBox]::Show($form, [string]$job.Error, 'Could not restore', 'OK', 'Warning'); return }
+        $ctx.SelectAfter = @($dest); $ctx.AfterNote = "Restored $($a.Top) ($($job.Files) files) to $dest; the zip was kept."; $status.Text = $ctx.AfterNote
+        & $ctx.DoRefresh
+    }.GetNewClosure())
     $actRestore = {
         param([string]$ZipPath)
+        if ($ctx.Restoring) { $status.Text = 'A restore is already running; wait for it to finish.'; return }
         $e = $ctx.ArchivedMap[$ZipPath]; if (-not $e) { $status.Text = 'That archive is no longer listed.'; return }
         $a = $e.Archive
         $dest = Join-Path (Split-Path -Parent ([string]$a.Zip)) ([string]$a.Top)   # next to the zip, which is where Archive puts it by default
@@ -4682,12 +4694,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         if ([System.Windows.Forms.MessageBox]::Show($form, $q, 'Restore archive', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { $status.Text = 'Cancelled.'; return }
         & $Actions.Log "Restore: unzipping $($a.Zip) into $dest ($($a.Files) file(s) expected)."
         $job = & $Actions.RestoreStart $a.Zip $dest $a.Top $a.Files
-        $form.Enabled = $false; $ctx.Restoring = $true; $ctx.Busy = $true
-        try { while (-not $job.Done) { $status.Text = "Restoring $($a.Top): $($job.Files) of $($job.TotalFiles) file(s)..."; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 } } finally { $form.Enabled = $true; $ctx.Restoring = $false; $ctx.Busy = $false }
-        & $Actions.Log $(if ($job.Error) { "Restore of $($a.Zip) failed: $($job.Error)" } else { "Restore: $($job.Files) file(s) restored to $dest; the zip was kept." })
-        if ($job.Error) { $status.Text = "Could not restore: $($job.Error)"; [void][System.Windows.Forms.MessageBox]::Show($form, [string]$job.Error, 'Could not restore', 'OK', 'Warning'); return }
-        $ctx.SelectAfter = @($dest); $ctx.AfterNote = "Restored $($a.Top) ($($job.Files) files) to $dest; the zip was kept."; $status.Text = $ctx.AfterNote
-        & $ctx.DoRefresh
+        $ctx.Restoring = $true; $ctx.Busy = $true; $ctx.RestoreJob = $job; $ctx.RestoreInfo = @{ A = $a; Dest = $dest }
+        $status.Text = "Restoring $($a.Top)..."; $restoreTimer.Start()
     }.GetNewClosure()
     # Reopen last session: the projects you launched last time (state.json "last"), launched only when you ask for it.
     $ctx.LastRows = {
