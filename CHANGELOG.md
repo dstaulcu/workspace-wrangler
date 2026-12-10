@@ -4,6 +4,21 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## Unreleased
+
+### Changed
+- **One row per archived project.** Several zips of the same project now show as one row ("name (archived, 3 zips)"); Restore uses the newest, Remove archive sends all of them to the Recycle Bin.
+- **Restore no longer freezes the window.** It runs in the background and the status line shows progress.
+- **Safer startup and updates.** Every git call the app makes on your folders now ignores a repository's own fsmonitor setting, and an update refuses a release zip that contains unsafe paths. Restore, Remove archive and several background failures are now written to `app.log`.
+- **Screen reader names** on the main buttons, lists and boxes.
+- Developers: automated tests (`tests\Invoke-Tests.ps1`) with a GitHub Actions workflow, `.gitattributes` for LF line endings, `tools\New-Release.ps1`, and the state filter is addressed by key rather than position.
+### Added
+- **A "Not archived" filter.** The state dropdown has a new entry that hides archived (zip) rows and shows only real projects.
+- **Remove archives you no longer need.** Right-click one or more archived (zip) rows and choose **Remove archive...**: the zip files are moved to the Recycle Bin after a confirmation that warns when a zip is the only copy of a project.
+
+### Fixed
+- The status line after choosing a filter said things like "31 of 7 project(s) shown" once archived (zip) rows were listed. It now counts projects and archived zips separately, e.g. "7 of 7 project(s) shown, 24 of 24 archived zip(s)".
+
 ## 1.21.0 - 2026-12-10
 
 ### Added
