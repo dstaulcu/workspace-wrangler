@@ -4,8 +4,7 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
-## Unreleased
-
+## 2.1.0 - 2026-12-10
 Faster startup, safer updates and delete checks, and a list that opens on your real projects (archived zips are one click away).
 
 Updating from 2.0.0 uses the old updater; the SHA-256 check applies to updates from this version on.
