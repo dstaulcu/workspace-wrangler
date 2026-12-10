@@ -4607,7 +4607,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         & $refresh
         if ($ctx.FactsTask) { $ctx.RefreshAgain = $true; return }   # one is running: run another as soon as it ends (the list may have changed since it looked)
         $task = $null
-        try { if ($OnFactsStart) { $task = & $OnFactsStart } } catch { $status.Text = "Could not refresh: $($_.Exception.Message)"; return }
+        $skipFacts = [bool]$ctx.SkipFacts; $ctx.SkipFacts = $false
+        try { if ($OnFactsStart) { $task = & $OnFactsStart $skipFacts } } catch { $status.Text = "Could not refresh: $($_.Exception.Message)"; return }
         if ($task) {
             $ctx.FactsTask = $task; $btnRefresh.Enabled = $false
             $status.Text = 'Refreshing projects...'; $factsTimer.Start()
@@ -5189,7 +5190,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
                 } else { & $Actions.HistoryDone 'no' }
             } else { & $Actions.HistoryDone 'already-long' }
         }
-        if ($ctx.CostOn) { $btnRefresh.PerformClick() }
+        if ($ctx.CostOn) { $ctx.SkipFacts = $true; $btnRefresh.PerformClick() }   # cost and archives only: the git facts were read moments ago
         elseif ($Actions -and $Actions.ArchivesStart) {
             # Find archived zips in the background (cheap: names first, then one entry per candidate zip) without redoing the git scan.
             try { $ctx.ArcTask = & $Actions.ArchivesStart; $arcTimer.Start() } catch { Write-AppLog "archive scan did not start: $_" }
@@ -6143,16 +6144,17 @@ if ($All) {
     # Refresh support: rescan the project folders (new/removed projects), then start Get-ProjectFacts for every project in a background
     # runspace and apply the finished result to the rows in place.
     $onFactsStart = {
+        param([bool]$SkipFacts = $false)   # true on the refresh right after start: git state and last activity were just read, only cost and archives are new
         $script:RefreshDirs = @(Get-ProjectDirs)
         $fns = 'ConvertTo-RemoteWebUrl', 'Get-GitInfo', 'Get-GitFastInfo', 'Get-GitHeadSha', 'Get-LaCache', 'Initialize-LaCache', 'Save-LaCache', 'Get-LastActive', 'Get-ProjectFacts', 'Read-TranscriptUsage', 'Get-ProjectCostScan', 'Get-ArchiveZips'
         $defs = ($fns | ForEach-Object { "function $_ {`n" + (Get-Item "function:$_").ScriptBlock.ToString() + "`n}" }) -join "`n"
         $known = @{}; if ($script:CostOn) { foreach ($e in $script:CostLedger.files.GetEnumerator()) { $known[$e.Key] = [string]$e.Value.sig } }
-        $body = 'param($paths, $noise, $maxFiles, $maxDepth, $git, $costOn, $known, $home2, $arcFolders)' + "`n" + '$NoiseDirs = $noise; $MaxScanFiles = $maxFiles; $MaxScanDepth = $maxDepth' + "`n" + $defs + "`n" +
-            '$d = @($paths | ForEach-Object { [pscustomobject]@{ FullName = $_ } }); $facts = Get-ProjectFacts $d $true $git' + "`n" +
+        $body = 'param($paths, $noise, $maxFiles, $maxDepth, $git, $costOn, $known, $home2, $arcFolders, $skip)' + "`n" + '$NoiseDirs = $noise; $MaxScanFiles = $maxFiles; $MaxScanDepth = $maxDepth' + "`n" + $defs + "`n" +
+            '$d = @($paths | ForEach-Object { [pscustomobject]@{ FullName = $_ } }); $facts = @{}; if (-not $skip) { $facts = Get-ProjectFacts $d $true $git }' + "`n" +
             '$cost = @{}; if ($costOn) { foreach ($p in $paths) { $enc = $p -replace ''[^A-Za-z0-9]'', ''-''; $dir = Join-Path $home2 (''.claude\projects\'' + $enc); if (Test-Path -LiteralPath $dir) { try { $cost[$enc] = Get-ProjectCostScan $dir $known } catch { } } } }' + "`n" +
             '$arch = @(); try { $arch = @(Get-ArchiveZips $arcFolders) } catch { }' + "`n" + '@{ Facts = $facts; Cost = $cost; Archives = $arch }'
         $ps = [powershell]::Create()
-        [void]$ps.AddScript($body).AddArgument([string[]]@($script:RefreshDirs | ForEach-Object { $_.FullName })).AddArgument($NoiseDirs).AddArgument($MaxScanFiles).AddArgument($MaxScanDepth).AddArgument([bool]$needGit).AddArgument([bool]$script:CostOn).AddArgument($known).AddArgument([string]$env:USERPROFILE).AddArgument([string[]]@(Get-ArchiveSearchFolders))
+        [void]$ps.AddScript($body).AddArgument([string[]]@($script:RefreshDirs | ForEach-Object { $_.FullName })).AddArgument($NoiseDirs).AddArgument($MaxScanFiles).AddArgument($MaxScanDepth).AddArgument([bool]$needGit).AddArgument([bool]$script:CostOn).AddArgument($known).AddArgument([string]$env:USERPROFILE).AddArgument([string[]]@(Get-ArchiveSearchFolders)).AddArgument($SkipFacts)
         @{ PS = $ps; Handle = $ps.BeginInvoke() }
     }
     $onFactsDone = {
