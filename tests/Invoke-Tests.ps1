@@ -18,9 +18,11 @@ function Assert([bool]$Cond, [string]$Name, [string]$Detail = '') {
 function Section([string]$t) { ''; "== $t" }
 $work = Join-Path ([IO.Path]::GetTempPath()) ('wrangler-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $work | Out-Null
-$ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
+# The code is Start-App.ps1 plus the files in lib\ (dot-sourced by it): functions are looked up in all of them.
+$codeFiles = @($Script) + @(Get-ChildItem -LiteralPath (Join-Path $repo 'lib') -Filter *.ps1 -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+$asts = @($codeFiles | ForEach-Object { [System.Management.Automation.Language.Parser]::ParseFile($_, [ref]$null, [ref]$null) })
 function Import-Functions([string[]]$Names) {
-    foreach ($d in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Names -contains $n.Name }, $true)) {
+    foreach ($d in @($asts | ForEach-Object { $_.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Names -contains $n.Name }, $true) })) {
         . ([scriptblock]::Create($d.Extent.Text.Replace('function ' + $d.Name, 'function global:' + $d.Name)))
     }
 }
@@ -154,7 +156,7 @@ try {
     $r = Install-UpdateFromZip $evilZip $inst $cfgd '3.0.0' 'v4' ''
     Assert (-not $r.Ok -and $r.Message -match 'unsafe path' -and -not (Test-Path (Join-Path $work 'escape.txt'))) 'a zip with a ..\ entry is refused' $r.Message
     Section 'every git call in the app ignores a repository-defined fsmonitor'
-    $src = [IO.File]::ReadAllText($Script)
+    $src = ($codeFiles | ForEach-Object { [IO.File]::ReadAllText($_) }) -join "`n"
     $bareGit = @([regex]::Matches($src, '(?m)^.*& git (?!-c core\.fsmonitor=false)(.*)$') | Where-Object { $_.Groups[1].Value -notmatch '^(check-ref-format|--version|init\b|clone\b)' -and $_.Value -notmatch '^\s*#' })
     Assert ($bareGit.Count -eq 0) 'no `& git` call lacks -c core.fsmonitor=false (except init, clone, check-ref-format, --version)' (($bareGit | Select-Object -First 2 | ForEach-Object { $_.Value.Trim() }) -join ' || ')
 

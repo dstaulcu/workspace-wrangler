@@ -14,6 +14,7 @@ Safer updates and delete checks, a quieter first view of the list, and less dupl
 - **The delete check no longer assumes "nothing refers to this folder" when it could not read Claude Code's settings.** It now warns that those files were not checked.
 - **Every git call the app makes is hardened and a test keeps it that way;** more background failures are written to `app.log`.
 - **Less duplicate work at startup** when the cost column is on.
+- Developers: the code is split from one 6,000-line file into lib\*.ps1 by area (behaviour unchanged); Start-App.ps1 is now the entry point.
 ## 2.0.0 - 2026-12-10
 Version 2.0.0 moves the settings to a folder named after the app, starts faster on big folders, and makes archived projects easier to manage.
 

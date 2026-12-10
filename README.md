@@ -397,7 +397,8 @@ The cost feature's flow (Claude Code session files, the scanner and `costs.json`
 
 | Path | What it is |
 |---|---|
-| `Start-App.ps1` | Everything: discovery, picker, launching, audits, updates. File names carry no product branding; names and links shown in the app come from `assets/brand.json` |
+| `Start-App.ps1` | Settings, state, project discovery and the top-level flow; it dot-sources `lib\*.ps1`. File names carry no product branding; names and links shown in the app come from `assets/brand.json` |
+| `lib/*.ps1` | All the functions, by area: `Git`, `Cost`, `Windows` (Terminal tabs and windows), `Update`, `Archive`, `Cleanup` (delete assessment and remote audit), `Theme`, `Dialogs`, `Picker` (the main window and its actions). File names carry no product branding; names and links shown in the app come from `assets/brand.json` |
 | `Start-WorkspaceWrangler.ps1`, `Uninstall-WorkspaceWrangler.ps1` | Tiny stubs that forward to the current scripts, for old shortcuts (remove in v2) |
 | `Install-Shortcut.ps1`, `Uninstall-App.ps1` | Create and remove the shortcuts |
 | `tests/Invoke-Tests.ps1`, `.github/workflows/test.yml` | The automated tests (temp folders only) and the CI that runs them on every push and pull request |
