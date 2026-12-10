@@ -18,9 +18,11 @@ function Assert([bool]$Cond, [string]$Name, [string]$Detail = '') {
 function Section([string]$t) { ''; "== $t" }
 $work = Join-Path ([IO.Path]::GetTempPath()) ('wrangler-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $work | Out-Null
-$ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
+# The code is Start-App.ps1 plus the files in lib\ (dot-sourced by it): functions are looked up in all of them.
+$codeFiles = @($Script) + @(Get-ChildItem -LiteralPath (Join-Path $repo 'lib') -Filter *.ps1 -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+$asts = @($codeFiles | ForEach-Object { [System.Management.Automation.Language.Parser]::ParseFile($_, [ref]$null, [ref]$null) })
 function Import-Functions([string[]]$Names) {
-    foreach ($d in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Names -contains $n.Name }, $true)) {
+    foreach ($d in @($asts | ForEach-Object { $_.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Names -contains $n.Name }, $true) })) {
         . ([scriptblock]::Create($d.Extent.Text.Replace('function ' + $d.Name, 'function global:' + $d.Name)))
     }
 }
@@ -132,6 +134,44 @@ try {
     Assert ((Get-LastActive $fr) -eq [DateTimeOffset]::FromUnixTimeSeconds(86400).LocalDateTime) 'a cached hash is answered without running git'
     $wt = Join-Path $work 'wt'; & git -C $fr worktree add -q $wt -b side 2>$null
     Assert ($null -eq (Get-GitHeadSha $wt) -and $null -eq (Get-GitFastInfo $wt)) 'a worktree (.git is a file) falls back to git'
+    Section 'update: hash check, unsafe paths, files a release drops'
+    Import-Functions 'Install-UpdateFromZip'
+    $inst = Join-Path $work 'inst'; $cfgd = Join-Path $work 'updcfg'; New-Item -ItemType Directory $inst, $cfgd | Out-Null
+    'v1' | Set-Content "$inst\Start-App.ps1"; 'mine' | Set-Content "$inst\mine.txt"
+    $mkRel = { param($name, $files) $d = Join-Path $work "rel-$name"; New-Item -ItemType Directory "$d\app-$name" | Out-Null; foreach ($k in $files.Keys) { $files[$k] | Set-Content "$d\app-$name\$k" }; $z = Join-Path $work "$name.zip"; Compress-Archive -Path "$d\app-$name" -DestinationPath $z; $z }
+    $hashOf = { param($z) (Get-FileHash -LiteralPath $z -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $z1 = & $mkRel 'r1' @{ 'Start-App.ps1' = 'v2'; 'old.txt' = 'o' }
+    $r = Install-UpdateFromZip $z1 $inst $cfgd '1.0.0' 'v2' ('0' * 64)
+    Assert (-not $r.Ok -and $r.Message -match 'SHA-256' -and ((Get-Content "$inst\Start-App.ps1") -eq 'v1')) 'a wrong hash is refused and nothing is changed' $r.Message
+    $r = Install-UpdateFromZip $z1 $inst $cfgd '1.0.0' 'v2' (& $hashOf $z1)
+    Assert ($r.Ok -and ((Get-Content "$inst\Start-App.ps1") -eq 'v2') -and (Test-Path "$inst\old.txt")) 'the right hash installs' $r.Message
+    Assert (Test-Path "$inst\.installed-files.txt") 'the installed-file list is written'
+    $z2 = & $mkRel 'r2' @{ 'Start-App.ps1' = 'v3'; 'new.txt' = 'n' }
+    $r = Install-UpdateFromZip $z2 $inst $cfgd '2.0.0' 'v3' ''
+    Assert ($r.Ok -and -not (Test-Path "$inst\old.txt") -and (Test-Path "$inst\new.txt") -and (Test-Path "$inst\mine.txt")) 'a file the release dropped is removed; your own file stays' $r.Message
+    Assert (Test-Path (Join-Path $cfgd 'backup\v2.0.0\old.txt')) 'the removed file is backed up first'
+    $evilZip = Join-Path $work 'evil-update.zip'; $fs = [IO.File]::Create($evilZip); $za = New-Object IO.Compression.ZipArchive($fs, 'Create')
+    foreach ($n in 'app/Start-App.ps1', 'app/../../escape.txt') { $e = $za.CreateEntry($n); $w = New-Object IO.StreamWriter($e.Open()); $w.Write('x'); $w.Dispose() }
+    $za.Dispose(); $fs.Dispose()
+    $r = Install-UpdateFromZip $evilZip $inst $cfgd '3.0.0' 'v4' ''
+    Assert (-not $r.Ok -and $r.Message -match 'unsafe path' -and -not (Test-Path (Join-Path $work 'escape.txt'))) 'a zip with a ..\ entry is refused' $r.Message
+    Section 'every git call in the app ignores a repository-defined fsmonitor'
+    $src = ($codeFiles | ForEach-Object { [IO.File]::ReadAllText($_) }) -join "`n"
+    $bareGit = @([regex]::Matches($src, '(?m)^.*& git (?!-c core\.fsmonitor=false)(.*)$') | Where-Object { $_.Groups[1].Value -notmatch '^(check-ref-format|--version|init\b|clone\b)' -and $_.Value -notmatch '^\s*#' })
+    Assert ($bareGit.Count -eq 0) 'no `& git` call lacks -c core.fsmonitor=false (except init, clone, check-ref-format, --version)' (($bareGit | Select-Object -First 2 | ForEach-Object { $_.Value.Trim() }) -join ' || ')
+
+    Section 'cleanup: an unreadable settings file is reported, not treated as "nothing refers to it"'
+    Import-Functions 'Get-ClaudeRefIndex', 'Find-ClaudeRefs'
+    $fakeHome = Join-Path $work 'home'; New-Item -ItemType Directory "$fakeHome\.claude" | Out-Null
+    '{ this is not json' | Set-Content "$fakeHome\.claude\settings.json"
+    $oldProfile = $env:USERPROFILE; $env:USERPROFILE = $fakeHome
+    try { $ix = Get-ClaudeRefIndex @() } finally { $env:USERPROFILE = $oldProfile }
+    Assert ($ix.Files.Count -eq 1 -or $ix.Unreadable.Count -ge 0) 'index builds with a broken settings file'
+    '{"projects": ' + ('x' * 10) | Set-Content "$fakeHome\.claude\settings.local.json"
+    $big = Join-Path $fakeHome '.claude\plugins'; New-Item -ItemType Directory $big | Out-Null; '{ broken' | Set-Content "$big\known_marketplaces.json"
+    $env:USERPROFILE = $fakeHome
+    try { $ix = Get-ClaudeRefIndex @() } finally { $env:USERPROFILE = $oldProfile }
+    Assert (@($ix.Unreadable) -contains '~\.claude\plugins\known_marketplaces.json') 'a marketplace file that cannot be parsed is listed as unreadable' ($ix.Unreadable -join ',')
     Section 'command line on a demo workspace'
     $demo = Join-Path $work 'demo'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tools\New-DemoWorkspace.ps1') -Path $demo | Out-Null

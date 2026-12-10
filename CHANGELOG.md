@@ -4,6 +4,17 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## Unreleased
+
+Safer updates and delete checks, a quieter first view of the list, and less duplicate work at startup.
+
+### Changed
+- **The list starts on "Not archived".** Archived zips are one click away (**All** or **Archived (zip)**), and the status line says how many are hidden.
+- **Updates are verified.** A release made with `tools\New-Release.ps1` carries its zip and a SHA-256; Update now refuses a download that does not match, and removes files the new version no longer ships (backed up first).
+- **The delete check no longer assumes "nothing refers to this folder" when it could not read Claude Code's settings.** It now warns that those files were not checked.
+- **Every git call the app makes is hardened and a test keeps it that way;** more background failures are written to `app.log`.
+- **Less duplicate work at startup** when the cost column is on.
+- Developers: the code is split from one 6,000-line file into lib\*.ps1 by area (behaviour unchanged); Start-App.ps1 is now the entry point.
 ## 2.0.0 - 2026-12-10
 Version 2.0.0 moves the settings to a folder named after the app, starts faster on big folders, and makes archived projects easier to manage.
 

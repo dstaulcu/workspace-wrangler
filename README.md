@@ -121,7 +121,7 @@ A home folder with a size or file-count quota? **Settings > Disk usage audit...*
 
 - **Safe / Review**: the local copy can be deleted (it is on its remote, or it has none and you accept that).
 - **Archive first**: something git cannot restore stops a plain delete (uncommitted work, a stash, unpushed commits, no remote, untracked files, a plain non-git folder). **Archive selected...** zips the folder (a zip is one file, which is what a file-count quota needs) next to it (in the folder that holds the project; set `archiveFolder` or choose another folder in the Archive window to collect them elsewhere), reads every file back out of the zip, re-counts the source, and only then calls the zip good. The row becomes Safe and **Delete selected...** removes the original with the usual confirmation (**Select idle projects** in the audit window picks everything not used for N days that can be archived, for a batch archive; or use **Archive, then delete...** to do both in one go: it zips, verifies, then opens that same confirmation for the folders that became safe); the restore command (`Expand-Archive ...`) is shown there, in the log and inside the zip.
-- **Archived projects stay in the list.** Zips the Wrangler made (`<folder>-<date>-<time>.zip` holding a `WRANGLER-ARCHIVE.txt` note, next to your projects or in `archiveFolder`) whose folder is gone appear in the project list as `<name> (archived)`, with the state `archived`; the state dropdown has an **Archived (zip)** entry that shows only them, and a **Not archived** entry that shows only real projects. Right-click one and choose **Restore ... from its zip...** to unzip it back where it was (or next to the zip). Restore never overwrites (it refuses if something is already there), compares the number of files it restored with the count in the note, and always keeps the zip. A zip whose folder exists again is not listed. To get rid of archives you no longer need, select one or more archived rows, right-click and choose **Remove archive...**: the zip files go to the Recycle Bin after a confirmation that says when a zip is the only copy (no remote).
+- **Archived projects stay available.** The picker starts on **Not archived** (your real projects); pick **All** or **Archived (zip)** to see them. Several zips of one project show as a single row (`<name> (archived, 3 zips)`). Zips the Wrangler made (`<folder>-<date>-<time>.zip` holding a `WRANGLER-ARCHIVE.txt` note, next to your projects or in `archiveFolder`) whose folder is gone appear in the project list as `<name> (archived)`, with the state `archived`; the state dropdown has an **Archived (zip)** entry that shows only them, and a **Not archived** entry that shows only real projects. Right-click one and choose **Restore ... from its zip...** (the newest zip is used; it runs in the background with progress in the status line) to unzip it back where it was (or next to the zip). Restore never overwrites (it refuses if something is already there), compares the number of files it restored with the count in the note, and always keeps the zip. A zip whose folder exists again is not listed. To get rid of archives you no longer need, select one or more archived rows, right-click and choose **Remove archive...**: the zip files go to the Recycle Bin after a confirmation that says when a zip is the only copy (no remote).
 - **Blocked**: an open terminal tab, something that refers to the folder by path (Claude Code plugins, settings), a folder outside your projects folders, and similar. An archive does not change that.
 
 The detail pane lists the folders a build can recreate inside each project (`node_modules`, `.venv`, `target`, ...) with their size and file count, since those are the cheapest thing to remove. Set `quotaGB` / `quotaFiles` in `config.json` to see how much of your quota the projects use (your whole home folder counts, not just projects). The default location (beside the project) is inside your home folder when the project is, so those zips still count against the quota as one file each; choose an archive folder on another drive or a share to free the space. Archiving only reads the project; links (junctions, symlinks) inside are not stored. Only the project folders are audited; this does not measure the rest of your home folder.
@@ -192,7 +192,7 @@ The app runs as you. It needs no administrator rights and never changes the regi
 
 ### Updates
 
-On startup the picker checks GitHub **releases** (at most daily, without slowing startup; nothing happens until a release is published). When a newer one exists you can click **What's new**, **Update now** (in place, with backup and rollback; settings are kept) or **Skip this version**. After an update it offers to open the [changelog](CHANGELOG.md), which is also under **Settings > Changelog**. Turn the check off with `checkForUpdates: false`.
+On startup the picker checks GitHub **releases** (at most daily, without slowing startup; nothing happens until a release is published). When a newer one exists you can click **What's new**, **Update now** (in place, with backup and rollback; settings are kept) or **Skip this version**. After an update it offers to open the [changelog](CHANGELOG.md), which is also under **Settings > Changelog**. Releases made with `tools/New-Release.ps1` carry the release zip and its SHA-256; **Update now** downloads both, refuses a zip whose hash does not match or that holds paths outside the app, and removes files the new version no longer ships (after backing them up). Older releases fall back to GitHub's generated zip without the hash check. Turn the check off with `checkForUpdates: false`.
 
 ### Command line
 
@@ -397,18 +397,20 @@ The cost feature's flow (Claude Code session files, the scanner and `costs.json`
 
 | Path | What it is |
 |---|---|
-| `Start-App.ps1` | Everything: discovery, picker, launching, audits, updates. File names carry no product branding; names and links shown in the app come from `assets/brand.json` |
+| `Start-App.ps1` | Settings, state, project discovery and the top-level flow; it dot-sources `lib\*.ps1`. File names carry no product branding; names and links shown in the app come from `assets/brand.json` |
+| `lib/*.ps1` | All the functions, by area: `Git`, `Cost`, `Windows` (Terminal tabs and windows), `Update`, `Archive`, `Cleanup` (delete assessment and remote audit), `Theme`, `Dialogs`, `Picker` (the main window and its actions). File names carry no product branding; names and links shown in the app come from `assets/brand.json` |
 | `Start-WorkspaceWrangler.ps1`, `Uninstall-WorkspaceWrangler.ps1` | Tiny stubs that forward to the current scripts, for old shortcuts (remove in v2) |
 | `Install-Shortcut.ps1`, `Uninstall-App.ps1` | Create and remove the shortcuts |
+| `tests/Invoke-Tests.ps1`, `.github/workflows/test.yml` | The automated tests (temp folders only) and the CI that runs them on every push and pull request |
 | `Write-ClaudeStatus.ps1` | The Claude Code hook behind the Status column |
 | `config.example.json`, `presets.example.json`, `*.schema.json` | Templates (the Settings menu copies them into place) and JSON schemas |
 | `assets/` | Icon, concept art and the images derived from it, `brand.json`, `model-prices.json` |
-| `tools/` | `New-DemoWorkspace.ps1` (fake projects for trying it and for screenshots), icon and art generators, `release-install.md` |
+| `tools/` | `New-DemoWorkspace.ps1` (fake projects for trying it and for screenshots), `New-ScaleWorkspace.ps1` (1,000 fake projects for timing), `New-Release.ps1` (cuts a release), icon and art generators, `release-install.md` |
 | `docs/` | `configuration.md`, `data-flow.md`, `tour.md`, `concept-art.md`, `images/` |
 
 ### Build and test
 
-There is nothing to build and no test suite. Always use Windows PowerShell 5.1 (`powershell.exe`), not `pwsh`. Verify a change with the switches that print instead of acting, and with temporary repositories (never against real folders when testing deletion):
+There is nothing to build. Run the tests with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Invoke-Tests.ps1` (they work in temp folders with their own settings and need no window or real project; CI runs them too). Always use Windows PowerShell 5.1 (`powershell.exe`), not `pwsh`. Verify a change with the switches that print instead of acting, and with temporary repositories (never against real folders when testing deletion):
 
 ```powershell
 $s = '.\Start-App.ps1'
@@ -427,6 +429,8 @@ Try the picker itself on fake data with `.\tools\New-DemoWorkspace.ps1 -Launch`.
 2. Move `CHANGELOG.md`'s **Unreleased** entries under the new version heading. Start each entry with a one-line summary a non-developer can follow, then the technical detail.
 3. Compare the repository description, this README and its diagrams with the changes since the last tag, and fix whatever is now wrong or missing.
 4. Merge through a pull request, then tag `vX.Y.Z` (no suffix) and publish a normal GitHub release (not a pre-release). The notes are the changelog section plus `tools/release-install.md`.
+
+`tools/New-Release.ps1 -Version X.Y.Z [-DryRun]` does steps 1, 2 and 4 from a clean feature branch (tests first, merge only once GitHub says the pull request is mergeable, a zip and its SHA-256 attached to the release); step 3 stays with you.
 
 The picker's update check compares `$AppVersion` with the latest release tag, so a release that is not tagged and published is never offered.
 
