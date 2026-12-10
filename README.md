@@ -82,7 +82,7 @@ For a fresh Claude conversation use right-click > **Launch > Claude session**, o
 
 ## Project cost (optional)
 
-Cost is off by default; turn it on under **Settings > Show project cost**. Then a **Cost** column appears with each project's estimated API-equivalent Claude Code cost; hover a value for sessions, the last 7 and 30 days and the cost by model. It is computed from the session files Claude Code keeps under `~\.claude\projects` (read-only, local, nothing is sent; subagents included). The Wrangler keeps only token counts and model names in its own `costs.json`, so totals survive Claude Code deleting old sessions. Prices are list prices from `assets/model-prices.json` (add or change models in `~\.config\workspace_app\model-prices.json`); a `~` before an amount means some models are not in the table yet. It is an estimate of what the tokens would cost at API prices, not what a subscription plan bills. Turn it on or off under **Settings > Show project cost**.
+Cost is off by default; turn it on under **Settings > Show project cost**. Then a **Cost** column appears with each project's estimated API-equivalent Claude Code cost; hover a value for sessions, the last 7 and 30 days and the cost by model. It is computed from the session files Claude Code keeps under `~\.claude\projects` (read-only, local, nothing is sent; subagents included). The Wrangler keeps only token counts and model names in its own `costs.json`, so totals survive Claude Code deleting old sessions. Prices are list prices from `assets/model-prices.json` (add or change models in `~\.config\workspace-wrangler\model-prices.json`); a `~` before an amount means some models are not in the table yet. It is an estimate of what the tokens would cost at API prices, not what a subscription plan bills. Turn it on or off under **Settings > Show project cost**.
 
 ```mermaid
 flowchart LR
@@ -160,7 +160,7 @@ To try it without installing: `powershell.exe -NoProfile -ExecutionPolicy Bypass
 
 ### Settings and defaults
 
-Settings live outside the install folder, in `~\.config\workspace_app\`, so updates never touch them. See [Configuration](#configuration) for precedence and the [full reference](docs/configuration.md). The ones that matter most:
+Settings live outside the install folder, in `~\.config\workspace-wrangler\`, so updates never touch them. See [Configuration](#configuration) for precedence and the [full reference](docs/configuration.md). The ones that matter most:
 
 | Setting | Default | What it controls |
 |---|---|---|
@@ -185,7 +185,7 @@ The app runs as you. It needs no administrator rights and never changes the regi
 | | What |
 |---|---|
 | **Reads** | Your project folders (names, file times, git state through `git`). Claude Code's local files under `~\.claude` (whether a project has conversation history, which paths its settings and plugins refer to, and, only if cost is on, token counts). Other projects' `.claude\settings.json` and `.mcp.json`, to avoid deleting a folder something points at. On first run, VS Code and Claude Code history files, only to suggest project folders. |
-| **Writes** | The settings folder `~\.config\workspace_app\`: `config.json`, `presets.json`, `state.json` (last session, update check), `layouts.json`, `status-hooks.json` and `status\` (one tiny file per project), `app.log`, `costs.json` (only with cost on), `backup\` (after an update). Shortcuts when you run the installer. Zip files when you archive a project. |
+| **Writes** | The settings folder `~\.config\workspace-wrangler\`: `config.json`, `presets.json`, `state.json` (last session, update check), `layouts.json`, `status-hooks.json` and `status\` (one tiny file per project), `app.log`, `costs.json` (only with cost on), `backup\` (after an update). Shortcuts when you run the installer. Zip files when you archive a project. |
 | **Changes outside its own folders, only after you confirm** | A project folder: `git init`, adding a remote, `git push` of the current branch (never forced), renaming a branch or a folder, creating a project, restoring an archive (unzips into a new folder; never overwrites), deleting a local copy. `cleanupPeriodDays` in `~\.claude\settings.json` (the one-time "keep Claude Code history?" question or the data health dialog), with a `.bak` backup and only that key. |
 | **Leaves the machine** | The update check: one read of the public release list at `api.github.com`, at most daily (off with `checkForUpdates: false`); the update download only when you click **Update now**. Read-only `git ls-remote` to a project's own remote when you check a folder before deleting it. `gh`, `glab` or `az` calls when you create a remote, and read-only `gh` queries only when you open the remote audit. |
 | **Never sent** | Project names and paths, the Status files, cost figures, anything from your Claude conversations. The Claude Code sessions the app opens talk to Anthropic exactly as they would if you started them yourself; the app only adds a `--settings` file with hooks that write the local Status files. |
@@ -213,7 +213,7 @@ Also: `-All -Top N`, `-Root`, `-Filter`, `-Fresh`, `-NoShell`, `-NoDiff`, `-NoCo
 
 ### Configuration
 
-Settings live outside the repo in `~\.config\workspace_app\` (`config.json` global defaults, `presets.json` per-project tabs and arguments, `state.json` and `layouts.json` written for you), so updates never touch them. Precedence: command-line switch > per-project preset > `config.json`. Full reference with every key: **[docs/configuration.md](docs/configuration.md)**; JSON schemas give editors hover help.
+Settings live outside the repo in `~\.config\workspace-wrangler\` (`config.json` global defaults, `presets.json` per-project tabs and arguments, `state.json` and `layouts.json` written for you), so updates never touch them. Precedence: command-line switch > per-project preset > `config.json`. Full reference with every key: **[docs/configuration.md](docs/configuration.md)**; JSON schemas give editors hover help.
 
 ### Safety
 
@@ -232,7 +232,7 @@ Launching never modifies your projects; the app writes only its own files in the
 | Delete or archive says **Blocked** | The row says why: uncommitted or unpushed work, an open terminal tab, or something in Claude Code that points at the folder. Fix that, or **Fetch + check again**. Details under [Free up disk space](#free-up-disk-space). |
 | Rename fails | Close the project's terminal tabs first; Windows cannot rename a folder that is in use. |
 | Remote audit says "Cannot read" or that `gh` was not found | Install the [GitHub CLI](https://cli.github.com), run `gh auth login`, press **Check again**. Hover a row for GitHub's own message. |
-| An update fails | A git clone with uncommitted changes must be committed or stashed first. Otherwise the old files are in `~\.config\workspace_app\backup\v<version>`; a failed copy is rolled back automatically. |
+| An update fails | A git clone with uncommitted changes must be committed or stashed first. Otherwise the old files are in `~\.config\workspace-wrangler\backup\v<version>`; a failed copy is rolled back automatically. |
 | Something else is wrong | **Settings > Open the log**, and **Settings > Copy diagnostics (for an issue report)**. To start over, `.\Uninstall-App.ps1 -RemoveSettings`. |
 
 ## For developers

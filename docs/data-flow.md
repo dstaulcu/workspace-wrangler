@@ -38,7 +38,7 @@ Solid arrows are what the Wrangler does. Dotted arrows are things that happen ou
 | Stage | What it holds | Where |
 |---|---|---|
 | **Raw transcript** (Claude Code's) | Every prompt, reply, tool call and tool output, as plain text, plus per-reply token usage | `~\.claude\projects\<project>\<session>.jsonl` and `<session>\subagents\` |
-| **Ledger** (the Wrangler's) | Per transcript file: session id, project folder key, first and last timestamp, and token counts per **day** per **model** (input, output, cache read, cache write 5 min and 1 hour, web searches, fast mode) | `~\.config\workspace_app\costs.json` |
+| **Ledger** (the Wrangler's) | Per transcript file: session id, project folder key, first and last timestamp, and token counts per **day** per **model** (input, output, cache read, cache write 5 min and 1 hour, web searches, fast mode) | `~\.config\workspace-wrangler\costs.json` |
 | **Dollars** | Not stored. Computed when shown from the ledger's counts and the price table, so updating prices re-prices all history | in memory |
 
 Dropped on the way into the ledger: all prompt and reply text, tool inputs and outputs, file paths, code. Nothing leaves your computer.

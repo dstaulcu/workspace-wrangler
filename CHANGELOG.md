@@ -4,14 +4,20 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
-## Unreleased
+## 2.0.0 - 2026-12-10
+Version 2.0.0 moves the settings to a folder named after the app, starts faster on big folders, and makes archived projects easier to manage.
+
+**Breaking:** settings now live in `~\.config\workspace-wrangler` (they are copied over from the old folder on first start; scripts or backups that point at `workspace_app` must be updated).
 
 ### Changed
+- **The settings folder now carries the app's name.** It is `~\.config\workspace-wrangler` instead of the generic `workspace_app`, so you can tell whose it is. On the first start your existing settings are copied over (the old folder is left as a backup; delete it when you like). A fork's folder follows its own `assets\brand.json` name, or an optional `configFolder` there. **Uninstall-App.ps1 -RemoveSettings** removes the new and the old folders.
+- **Faster startup on large folders.** The picker now reads each repository's remote and default branch straight from its .git folder and remembers commit times in acts-cache.json (in the settings folder), so an unchanged repo costs one git call instead of four. A 1,000-project test workspace went from 40 s to 21 s for a second start. Delete acts-cache.json to rebuild it.
 - **One row per archived project.** Several zips of the same project now show as one row ("name (archived, 3 zips)"); Restore uses the newest, Remove archive sends all of them to the Recycle Bin.
 - **Restore no longer freezes the window.** It runs in the background and the status line shows progress.
 - **Safer startup and updates.** Every git call the app makes on your folders now ignores a repository's own fsmonitor setting, and an update refuses a release zip that contains unsafe paths. Restore, Remove archive and several background failures are now written to `app.log`.
 - **Screen reader names** on the main buttons, lists and boxes.
 - Developers: automated tests (`tests\Invoke-Tests.ps1`) with a GitHub Actions workflow, `.gitattributes` for LF line endings, `tools\New-Release.ps1`, and the state filter is addressed by key rather than position.
+
 ### Added
 - **A "Not archived" filter.** The state dropdown has a new entry that hides archived (zip) rows and shows only real projects.
 - **Remove archives you no longer need.** Right-click one or more archived (zip) rows and choose **Remove archive...**: the zip files are moved to the Recycle Bin after a confirmation that warns when a zip is the only copy of a project.

@@ -14,7 +14,7 @@
       -All [-Top N]              launch the N most recent (default 15)
       add -DryRun to print the wt command line instead of launching
 
-    Settings live in ~\.config\workspace_app\: config.json (defaults; switches/parameters override it),
+    Settings live in ~\.config\workspace-wrangler\ (named after the brand): config.json (defaults; switches/parameters override it),
     presets.json (per-project overrides) and state.json (last launched projects).
 
 .PARAMETER Root       Folder whose immediate subfolders are projects.
@@ -63,13 +63,13 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.21.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '2.0.0'   # bump on every release; the update check compares it with the latest GitHub release tag
 $script:StartClock = [System.Diagnostics.Stopwatch]::StartNew(); $script:StartMarks = New-Object System.Collections.ArrayList   # startup timing: Add-StartupMark / Write-StartupLog
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
 try {
     $b = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'assets\brand.json') -Raw -ErrorAction Stop | ConvertFrom-Json
-    foreach ($k in @('name', 'shortName', 'tagline', 'repo')) { if ($b.$k) { $AppBrand[$k] = [string]$b.$k } }
+    foreach ($k in @('name', 'shortName', 'tagline', 'repo', 'configFolder')) { if ($b.$k) { $AppBrand[$k] = [string]$b.$k } }
 } catch { }
 $AppName = $AppBrand.name; $AppShortName = $AppBrand.shortName; $AppTagline = $AppBrand.tagline; $AppRepo = $AppBrand.repo
 $cfg = @{
@@ -84,19 +84,22 @@ $cfg = @{
     cleanupDays = 90; archiveIdleDays = 7; cleanupParallel = 3; quotaGB = 0; quotaFiles = 0; archiveFolder = ''   # Free up space: idle days before a project is offered for local deletion; folders deleted at once
 }
 # Settings live outside the repo so they survive updates; files from older versions are moved over once.
-$ConfigDir = Join-Path $env:USERPROFILE '.config\workspace_app'
+# The folder is named after the brand ("Workspace Wrangler" -> ~\.config\workspace-wrangler) so a user can tell whose it is; brand.json "configFolder" overrides it.
+$ConfigFolderName = $(if ($AppBrand.configFolder) { [string]$AppBrand.configFolder } else { ([string]$AppBrand.name).ToLowerInvariant() -replace '[^a-z0-9]+', '-' }).Trim('-')
+if (-not $ConfigFolderName) { $ConfigFolderName = 'workspace-wrangler' }
+$ConfigDir = Join-Path $env:USERPROFILE (Join-Path '.config' $ConfigFolderName)
 # WORKSPACE_APP_CONFIG points the app at a different settings folder (used by tools/New-DemoWorkspace.ps1; handy for a portable or throwaway setup).
 $ConfigOverride = [bool]$env:WORKSPACE_APP_CONFIG
 if ($ConfigOverride) { $ConfigDir = $env:WORKSPACE_APP_CONFIG }
-# Earlier versions kept settings in ~\.config\workspace_wrangler (and before that workspace_picker): carry the newest one over once (read it in place during -DryRun).
+# Earlier versions kept settings in ~\.config\workspace_app (1.2x), workspace_wrangler and workspace_picker: carry the newest one over once (read it in place during -DryRun).
 # Only the interactive picker copies them (the folder is left in place as a backup, so an older picker still running is not
 # broken); -DryRun and the command-line switches just read the old folder in place. Runs when the new folder has none of our files yet.
 $hasOwn = @('config.json', 'state.json', 'presets.json', 'layouts.json' | Where-Object { Test-Path -LiteralPath (Join-Path $ConfigDir $_) }).Count -gt 0
 if (-not $hasOwn -and -not $ConfigOverride) {
     $readOnlyRun = $DryRun -or $List -or $CleanupScan -or $RemoteScan -or $All -or $CheckUpdate -or $Cascade -or [bool]$Focus -or ($Project.Count -gt 0)
-    foreach ($legacyName in 'workspace_wrangler', 'workspace_picker') {
+    foreach ($legacyName in 'workspace_app', 'workspace_wrangler', 'workspace_picker') {
         $legacyDir = Join-Path $env:USERPROFILE (Join-Path '.config' $legacyName)
-        if (-not (Test-Path -LiteralPath $legacyDir)) { continue }
+        if ($legacyName -eq $ConfigFolderName -or -not (Test-Path -LiteralPath $legacyDir)) { continue }
         if ($readOnlyRun) { $ConfigDir = $legacyDir }
         else {
             try { New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null; Copy-Item -Path (Join-Path $legacyDir '*') -Destination $ConfigDir -Recurse -ErrorAction Stop }
@@ -145,6 +148,7 @@ $wantColor = (-not $NoColor) -and [bool]$cfg.tabColors
 $Project = @($Project | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 $stateFile = Join-Path $ConfigDir 'state.json'
+$script:LaCachePath = Join-Path $ConfigDir 'facts-cache.json'
 $state = @{ last = @(); select = @(); pending = @{} }   # last: projects launched last time; select: rows to select once on the next start (New project); pending: project path -> message for Claude on its next launch
 if (Test-Path -LiteralPath $stateFile) {
     try {
@@ -173,12 +177,52 @@ if (Test-Path -LiteralPath $presetFile) {
 function Get-Preset([string]$Name) { $presets | Where-Object { $_.name -ieq $Name } | Select-Object -First 1 }
 
 # ---------------------------------------------------------------- discovery helpers
+# The commit hash HEAD points at, read straight from the .git folder (no process). $null when it cannot be told (worktree/submodule .git file,
+# unborn branch, newer ref storage): callers then ask git.
+function Get-GitHeadSha([string]$Dir) {
+    try {
+        $g = Join-Path $Dir '.git'
+        if (-not (Test-Path -LiteralPath $g -PathType Container)) { return $null }
+        $h = [IO.File]::ReadAllText((Join-Path $g 'HEAD')).Trim()
+        if ($h -match '^[0-9a-f]{40,64}$') { return $h }
+        if ($h -notmatch '^ref:\s*(\S+)$') { return $null }
+        $ref = $Matches[1]
+        $rf = Join-Path $g ($ref -replace '/', '\')
+        if (Test-Path -LiteralPath $rf -PathType Leaf) { $s = [IO.File]::ReadAllText($rf).Trim(); if ($s -match '^[0-9a-f]{40,64}$') { return $s } }
+        $pr = Join-Path $g 'packed-refs'
+        if (Test-Path -LiteralPath $pr -PathType Leaf) { foreach ($l in [IO.File]::ReadAllLines($pr)) { if ($l -match '^([0-9a-f]{40,64}) (\S+)$' -and $Matches[2] -eq $ref) { return $Matches[1] } } }
+    } catch { }
+    $null
+}
+# Commit time by commit hash never changes, so it is remembered (facts-cache.json in the settings folder, loaded once at startup into a
+# process-wide dictionary every runspace can see). The picker then needs no `git log` for a repo whose HEAD has not moved.
+function Get-LaCache { [AppDomain]::CurrentDomain.GetData('wo.lacache') }
+function Initialize-LaCache([string]$Path) {
+    $d = New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string,long]'
+    try { if (Test-Path -LiteralPath $Path) { foreach ($p in (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json).PSObject.Properties) { $d[$p.Name] = [long]$p.Value } } } catch { }
+    [AppDomain]::CurrentDomain.SetData('wo.lacache', $d); [AppDomain]::CurrentDomain.SetData('wo.lacache.path', $Path); [AppDomain]::CurrentDomain.SetData('wo.lacache.saved', $d.Count)
+}
+function Save-LaCache {
+    try {
+        $d = Get-LaCache; $path = [string][AppDomain]::CurrentDomain.GetData('wo.lacache.path')
+        if (-not $d -or -not $path -or $d.Count -eq [int][AppDomain]::CurrentDomain.GetData('wo.lacache.saved')) { return }
+        if ($d.Count -gt 20000) { $d.Clear() }
+        $o = [ordered]@{}; foreach ($k in $d.Keys) { $o[$k] = $d[$k] }
+        $tmp = $path + '.tmp'; [IO.File]::WriteAllText($tmp, ($o | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $path -Force
+        [AppDomain]::CurrentDomain.SetData('wo.lacache.saved', $d.Count)
+    } catch { }
+}
 function Get-LastActive([string]$Dir) {
     # Git repos: latest commit time; falls through to file times if git is missing or no commits.
     if (Test-Path -LiteralPath (Join-Path $Dir '.git')) {
         try {
+            $cache = Get-LaCache; $sha = Get-GitHeadSha $Dir
+            $hit = [long]0
+            if ($cache -and $sha -and $cache.TryGetValue($sha, [ref]$hit)) { return [DateTimeOffset]::FromUnixTimeSeconds($hit).LocalDateTime }
             $ts = & git -c core.fsmonitor=false -C $Dir log -1 --format=%ct 2>$null
             if ($LASTEXITCODE -eq 0 -and $ts -match '^\d+$') {
+                if ($cache -and $sha) { $cache[$sha] = [long]$ts }
                 return [DateTimeOffset]::FromUnixTimeSeconds([long]$ts).LocalDateTime
             }
         } catch { }
@@ -462,7 +506,28 @@ function ConvertTo-RemoteWebUrl([string]$Remote) {
     return "https://$h/$($p.TrimStart('/'))"
 }
 
-function Get-GitInfo([string]$Dir) {
+# Remote URLs and origin's default branch read from the .git folder (no process). $null when that is not safe (the .git is a file, the config
+# uses includes or quoted values): the caller then asks git, which gives the same answer.
+function Get-GitFastInfo([string]$Dir) {
+    try {
+        $g = Join-Path $Dir '.git'
+        if (-not (Test-Path -LiteralPath $g -PathType Container)) { return $null }
+        $cfg = Join-Path $g 'config'
+        $text = [IO.File]::ReadAllText($cfg)
+        if ($text -match '(?im)^\s*\[(include|includeIf)\b') { return $null }
+        $remotes = @(); $cur = $null
+        foreach ($l in ($text -split "`n")) {
+            if ($l -match '^\s*\[') { $cur = $(if ($l -match '^\s*\[remote\s+"([^"]+)"\]\s*(?:[#;].*)?$') { $Matches[1] } else { $null }); continue }
+            if ($cur -and $l -match '^\s*url\s*=\s*(.+?)\s*$') { if ($Matches[1].StartsWith('"')) { return $null }; $remotes += [pscustomobject]@{ Name = $cur; Url = $Matches[1] } }
+        }
+        $oh = ''
+        $hf = Join-Path $g 'refs\remotes\origin\HEAD'
+        if (Test-Path -LiteralPath $hf -PathType Leaf) { if (([IO.File]::ReadAllText($hf).Trim()) -match '^ref:\s*refs/remotes/origin/(\S+)$') { $oh = $Matches[1] } }
+        [pscustomobject]@{ OriginHead = $oh; Remotes = $remotes }
+    } catch { $null }
+}
+
+function Get-GitInfo([string]$Dir, [switch]$NoFast) {
     if (-not (Test-Path -LiteralPath (Join-Path $Dir '.git'))) { return $null }
     $branch = ''; $dirty = $null; $url = $null; $originHead = ''; $ahead = $null; $behind = $null; $hasUp = $false
     try {
@@ -476,12 +541,16 @@ function Get-GitInfo([string]$Dir) {
             if ($ab -and ([string]$ab) -match '^# branch\.ab \+(\d+) -(\d+)') { $hasUp = $true; $ahead = [int]$Matches[1]; $behind = [int]$Matches[2] }
             $dirty = [bool]($st | Where-Object { $_ -and -not ([string]$_).StartsWith('#') } | Select-Object -First 1)
         }
-        $oh = "$(& git -C $Dir symbolic-ref --short refs/remotes/origin/HEAD 2>$null)".Trim()   # what this clone last learned origin's default branch is (a local ref, no network)
-        if ($oh -like 'origin/*') { $originHead = $oh.Substring(7) }
-        # One call for every remote URL. Prefer "origin"; otherwise the first remote with a browsable URL.
+        $fast = $(if ($NoFast) { $null } else { Get-GitFastInfo $Dir })
         $remotes = @()
-        foreach ($l in @(& git -C $Dir config --get-regexp '^remote\..+\.url$' 2>$null)) {
-            if ("$l" -match '^remote\.(.+)\.url\s+(.+)$') { $remotes += [pscustomobject]@{ Name = $Matches[1]; Url = $Matches[2].Trim() } }
+        if ($fast) { $originHead = $fast.OriginHead; $remotes = @($fast.Remotes) }
+        else {
+            $oh = "$(& git -C $Dir symbolic-ref --short refs/remotes/origin/HEAD 2>$null)".Trim()   # what this clone last learned origin's default branch is (a local ref, no network)
+            if ($oh -like 'origin/*') { $originHead = $oh.Substring(7) }
+            # One call for every remote URL. Prefer "origin"; otherwise the first remote with a browsable URL.
+            foreach ($l in @(& git -C $Dir config --get-regexp '^remote\..+\.url$' 2>$null)) {
+                if ("$l" -match '^remote\.(.+)\.url\s+(.+)$') { $remotes += [pscustomobject]@{ Name = $Matches[1]; Url = $Matches[2].Trim() } }
+            }
         }
         $ordered = @($remotes | Where-Object { $_.Name -eq 'origin' }) + @($remotes | Where-Object { $_.Name -ne 'origin' })
         foreach ($r in $ordered) {
@@ -497,7 +566,7 @@ function Get-GitInfo([string]$Dir) {
 function Get-ProjectFacts($Dirs, [bool]$Scan, [bool]$Git) {
     $facts = @{}
     if (-not $Scan -and -not $Git) { return $facts }
-    $fns = 'ConvertTo-RemoteWebUrl', 'Get-GitInfo', 'Get-LastActive'
+    $fns = 'ConvertTo-RemoteWebUrl', 'Get-GitInfo', 'Get-GitFastInfo', 'Get-GitHeadSha', 'Get-LaCache', 'Get-LastActive'
     $defs = ($fns | ForEach-Object { "function $_ {`n" + (Get-Item "function:$_").ScriptBlock.ToString() + "`n}" }) -join "`n"
     $job = [scriptblock]::Create('param($dir, $scan, $git, $noise, $maxFiles, $maxDepth)' + "`n" + '$NoiseDirs = $noise; $MaxScanFiles = $maxFiles; $MaxScanDepth = $maxDepth' + "`n" + $defs + "`n" + @'
 $r = @{ La = $null; Gi = $null }
@@ -522,6 +591,7 @@ $r
             $j.PS.Dispose()
         }
     } finally { $pool.Close(); $pool.Dispose() }
+    Save-LaCache
     $facts
 }
 
@@ -2088,7 +2158,7 @@ function Get-UpdateInfo([bool]$IgnoreSkip = $false) {
 }
 
 # Applies the update in place: git fast-forward for a clone, otherwise download + copy over the install folder.
-# Settings live in ~\.config\workspace_app, so they are untouched. Returns @{ Ok; Message }.
+# Settings live in the brand-named folder under ~\.config, so they are untouched. Returns @{ Ok; Message }.
 function Install-Update($Info, [string]$Dir = $PSScriptRoot, [string]$Cfg = $ConfigDir, [string]$Ver = $AppVersion) {
     try {
         if (Test-Path -LiteralPath (Join-Path $Dir '.git')) {
@@ -5821,6 +5891,7 @@ function Get-ProjectDirs {
     $found
 }
 Add-StartupMark 'setup and single-instance check'
+Initialize-LaCache $script:LaCachePath
 $dirs = @(Get-ProjectDirs)
 Add-StartupMark ('find project folders (' + $dirs.Count + ')')
 
@@ -6029,7 +6100,7 @@ if ($All) {
     # runspace and apply the finished result to the rows in place.
     $onFactsStart = {
         $script:RefreshDirs = @(Get-ProjectDirs)
-        $fns = 'ConvertTo-RemoteWebUrl', 'Get-GitInfo', 'Get-LastActive', 'Get-ProjectFacts', 'Read-TranscriptUsage', 'Get-ProjectCostScan', 'Get-ArchiveZips'
+        $fns = 'ConvertTo-RemoteWebUrl', 'Get-GitInfo', 'Get-GitFastInfo', 'Get-GitHeadSha', 'Get-LaCache', 'Initialize-LaCache', 'Save-LaCache', 'Get-LastActive', 'Get-ProjectFacts', 'Read-TranscriptUsage', 'Get-ProjectCostScan', 'Get-ArchiveZips'
         $defs = ($fns | ForEach-Object { "function $_ {`n" + (Get-Item "function:$_").ScriptBlock.ToString() + "`n}" }) -join "`n"
         $known = @{}; if ($script:CostOn) { foreach ($e in $script:CostLedger.files.GetEnumerator()) { $known[$e.Key] = [string]$e.Value.sig } }
         $body = 'param($paths, $noise, $maxFiles, $maxDepth, $git, $costOn, $known, $home2, $arcFolders)' + "`n" + '$NoiseDirs = $noise; $MaxScanFiles = $maxFiles; $MaxScanDepth = $maxDepth' + "`n" + $defs + "`n" +
