@@ -63,7 +63,7 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.20.1'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '1.20.2'   # bump on every release; the update check compares it with the latest GitHub release tag
 $script:StartClock = [System.Diagnostics.Stopwatch]::StartNew(); $script:StartMarks = New-Object System.Collections.ArrayList   # startup timing: Add-StartupMark / Write-StartupLog
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
@@ -1011,10 +1011,11 @@ function Invoke-GitOp([string]$Op, [string]$Dir, $Opts) {
     switch ($Op) {
         'init' {
             if ($isGit) { $r.Message = "$Dir is already a git repository."; return $r }
-            # New repositories start on "main" (config defaultBranch) unless the user has set git's own init.defaultBranch, which wins.
-            $userBranch = "$(& git config --get init.defaultBranch 2>$null)".Trim()
+            # New repositories start on "main" (config defaultBranch). Git's own init.defaultBranch is deliberately ignored: a machine-wide
+            # git config (e.g. Git for Windows' system gitconfig) often still says "master", which is what this setting exists to override.
+            $userBranch = ''
             $branch = ([string]$cfg.defaultBranch).Trim(); if (-not $branch) { $branch = 'main' }
-            if (-not $userBranch) { & git check-ref-format --branch $branch 2>$null | Out-Null; if ($LASTEXITCODE -ne 0) { $branch = 'main' } }
+            & git check-ref-format --branch $branch 2>$null | Out-Null; if ($LASTEXITCODE -ne 0) { $branch = 'main' }
             if ($DryRun) { $r.Message = $(if ($userBranch) { "Dry run: would run 'git init' in $Dir (branch $userBranch, from your git config)." } else { "Dry run: would run 'git init -b $branch' in $Dir." }); return $r }
             if ($userBranch) { $out = (& git -C $Dir init 2>&1 | ForEach-Object { "$_" } | Out-String).Trim(); $used = $userBranch }
             else {
@@ -2342,6 +2343,24 @@ function Get-ArchiveZips([string[]]$Folders) {
         }
     }
     $out
+}
+
+# Folders that can hold archives: the project roots, the parents of single project folders, and archiveFolder.
+function Get-ArchiveSearchFolders {
+    @(@($Roots) + @($ExtraProjects | ForEach-Object { Split-Path -Parent ([string]$_) }) + @([string]$cfg.archiveFolder) | Where-Object { $_ } | Select-Object -Unique)
+}
+
+# Turns Get-ArchiveZips results into the display-only list rows. Archives whose folder exists again are left out.
+function ConvertTo-ArchivedRows($Archives) {
+    $arch = @()
+    foreach ($a in @($Archives)) {
+        if (-not $a -or -not $a.Zip) { continue }
+        if ($a.Original -and (Test-Path -LiteralPath ([string]$a.Original))) { continue }
+        if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent ([string]$a.Zip)) ([string]$a.Top))) { continue }
+        $dt = [datetime]$a.Date
+        $arch += [pscustomobject]@{ Name = "$($a.Top) (archived)"; Path = [string]$a.Zip; LastActiveDt = $dt; Relative = (Format-Relative $dt); LastActive = $dt.ToString('yyyy-MM-dd HH:mm'); IsGit = $false; RemoteUrl = $null; Branch = ''; Dirty = $null; OriginHead = ''; HasUpstream = $false; Ahead = $null; BranchHint = ''; HasHistory = $false; HasPreset = $false; CostUsd = $null; CostText = ''; CostTip = ''; Archived = $true; Archive = $a }
+    }
+    $arch
 }
 
 # Starts zipping $Dir into $Zip on a background thread and returns the WoZip job (poll .Done / .Error / .Bytes / .Phase). Refuses a zip inside the folder itself.
@@ -4338,6 +4357,16 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     }.GetNewClosure())
     # Refresh: re-check open tabs right away, then re-read git state (branch, dirty, remote) and last-active time in the
     # background so the window stays responsive. A timer polls the background job and applies the result.
+    $arcTimer = New-Object System.Windows.Forms.Timer; $arcTimer.Interval = 300
+    $arcTimer.Add_Tick({
+        $t = $ctx.ArcTask
+        if (-not $t) { $arcTimer.Stop(); return }
+        if (-not $t.Handle.IsCompleted) { return }
+        $arcTimer.Stop(); $ctx.ArcTask = $null
+        try { $ctx.Archived = @(& $Actions.ArchivesDone $t) } catch { $ctx.Archived = @() }
+        $ctx.ArchivedMap = @{}; foreach ($a in $ctx.Archived) { $ctx.ArchivedMap[[string]$a.Path] = $a }
+        if ($ctx.Archived.Count) { & $fill; $status.Text = "$($status.Text) $($ctx.Archived.Count) archived zip(s) listed (Restore: right-click one)." }
+    }.GetNewClosure())
     $factsTimer = New-Object System.Windows.Forms.Timer
     $factsTimer.Interval = 300
     $factsTimer.Add_Tick({
@@ -4918,6 +4947,10 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
             } else { & $Actions.HistoryDone 'already-long' }
         }
         if ($ctx.CostOn) { $btnRefresh.PerformClick() }
+        elseif ($Actions -and $Actions.ArchivesStart) {
+            # Find archived zips in the background (cheap: names first, then one entry per candidate zip) without redoing the git scan.
+            try { $ctx.ArcTask = & $Actions.ArchivesStart; $arcTimer.Start() } catch { }
+        }
         # Update check on startup (non-blocking; throttled by updateCheckHours, cached result shown meanwhile).
         $t = & $Update.Start $false
         if ($t) { $ctx.UpdTask = $t; $updTimer.Start() } else { & $showUpdate (& $Update.Cached) }
@@ -5856,7 +5889,11 @@ if ($All) {
     $onArrange = { param($style, $ignoreSaved) Invoke-ArrangeOpen ([string]$style) ([bool]$ignoreSaved) }
     $onGitOp = { param($op, $row, $form, $preset) try { Invoke-PickerGitOp ([string]$op) $row $form ([string]$preset) } catch { Write-AppLog "git $op crashed: $_ $($_.ScriptStackTrace)"; throw } }
     $onCascade = { param($self) Invoke-CascadeFront ([int64]$self) }
-    $actions = @{ CanRescan = ($rescanAllowed -and -not $rootGiven); RestoreStart = { param($z, $d, $t, $n) Start-RestoreJob ([string]$z) ([string]$d) ([string]$t) ([long]$n) }; Reloaded = { $state.select = @(); if (-not $DryRun) { Save-State }; $script:presets = @(); if (Test-Path -LiteralPath $presetFile) { try { foreach ($x in (Get-Content -LiteralPath $presetFile -Raw | ConvertFrom-Json)) { if ($x) { $script:presets += $x } } } catch { } } }; GetLast = { @($state.last) }; StartupShown = { Add-StartupMark 'build window'; Write-StartupLog }; RemoteAudit = { param($owner, $pick) Show-RemoteAuditDialog $owner $pick $script:RemoteFn }; Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; HistoryAsk = (-not $state.historyAsked -and -not $DryRun); HistoryNeeded = { $h = Get-ClaudeDataHealth; ($null -eq $h.Retention -or $h.Retention -lt 90) }; HistoryDone = { param($answer) $state.historyAsked = ((Get-Date).ToString('o') + ' ' + [string]$answer); Save-State }; SetRetention = { Set-ClaudeRetention 90 }; SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p; if (-not $rootGiven) { $script:Roots = @($p) } }; [bool]$p.Count } }
+    $actions = @{ CanRescan = ($rescanAllowed -and -not $rootGiven); ArchivesStart = {
+        $body = 'param($folders)' + "`n" + "function Get-ArchiveZips {`n" + (Get-Item 'function:Get-ArchiveZips').ScriptBlock.ToString() + "`n}`n" + '@{ Archives = @(Get-ArchiveZips $folders) }'
+        $ps = [powershell]::Create(); [void]$ps.AddScript($body).AddArgument([string[]]@(Get-ArchiveSearchFolders))
+        @{ PS = $ps; Handle = $ps.BeginInvoke() }
+    }; ArchivesDone = { param($task) try { $out = @($task.PS.EndInvoke($task.Handle)) } finally { $task.PS.Dispose() }; if ($out.Count -and $out[-1] -is [hashtable]) { @(ConvertTo-ArchivedRows $out[-1].Archives) } else { @() } }; RestoreStart = { param($z, $d, $t, $n) Start-RestoreJob ([string]$z) ([string]$d) ([string]$t) ([long]$n) }; Reloaded = { $state.select = @(); if (-not $DryRun) { Save-State }; $script:presets = @(); if (Test-Path -LiteralPath $presetFile) { try { foreach ($x in (Get-Content -LiteralPath $presetFile -Raw | ConvertFrom-Json)) { if ($x) { $script:presets += $x } } } catch { } } }; GetLast = { @($state.last) }; StartupShown = { Add-StartupMark 'build window'; Write-StartupLog }; RemoteAudit = { param($owner, $pick) Show-RemoteAuditDialog $owner $pick $script:RemoteFn }; Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; HistoryAsk = (-not $state.historyAsked -and -not $DryRun); HistoryNeeded = { $h = Get-ClaudeDataHealth; ($null -eq $h.Retention -or $h.Retention -lt 90) }; HistoryDone = { param($answer) $state.historyAsked = ((Get-Date).ToString('o') + ' ' + [string]$answer); Save-State }; SetRetention = { Set-ClaudeRetention 90 }; SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p; if (-not $rootGiven) { $script:Roots = @($p) } }; [bool]$p.Count } }
     $onIde = { param($paths) Invoke-OpenIde ([string[]]$paths) }
     # Refresh support: rescan the project folders (new/removed projects), then start Get-ProjectFacts for every project in a background
     # runspace and apply the finished result to the rows in place.
@@ -5870,7 +5907,7 @@ if ($All) {
             '$cost = @{}; if ($costOn) { foreach ($p in $paths) { $enc = $p -replace ''[^A-Za-z0-9]'', ''-''; $dir = Join-Path $home2 (''.claude\projects\'' + $enc); if (Test-Path -LiteralPath $dir) { try { $cost[$enc] = Get-ProjectCostScan $dir $known } catch { } } } }' + "`n" +
             '$arch = @(); try { $arch = @(Get-ArchiveZips $arcFolders) } catch { }' + "`n" + '@{ Facts = $facts; Cost = $cost; Archives = $arch }'
         $ps = [powershell]::Create()
-        [void]$ps.AddScript($body).AddArgument([string[]]@($script:RefreshDirs | ForEach-Object { $_.FullName })).AddArgument($NoiseDirs).AddArgument($MaxScanFiles).AddArgument($MaxScanDepth).AddArgument([bool]$needGit).AddArgument([bool]$script:CostOn).AddArgument($known).AddArgument([string]$env:USERPROFILE).AddArgument([string[]]@(@($Roots) + @($ExtraProjects | ForEach-Object { Split-Path -Parent ([string]$_) }) + @([string]$cfg.archiveFolder) | Where-Object { $_ } | Select-Object -Unique))
+        [void]$ps.AddScript($body).AddArgument([string[]]@($script:RefreshDirs | ForEach-Object { $_.FullName })).AddArgument($NoiseDirs).AddArgument($MaxScanFiles).AddArgument($MaxScanDepth).AddArgument([bool]$needGit).AddArgument([bool]$script:CostOn).AddArgument($known).AddArgument([string]$env:USERPROFILE).AddArgument([string[]]@(Get-ArchiveSearchFolders))
         @{ PS = $ps; Handle = $ps.BeginInvoke() }
     }
     $onFactsDone = {
@@ -5914,14 +5951,7 @@ if ($All) {
         }
         foreach ($r in $rows) { Set-RowCost $r }
         # Zips this app made whose folder is gone (archives of folders that exist again are left out). They are display-only rows kept apart from $rows.
-        $arch = @()
-        foreach ($a in @($res0.Archives)) {
-            if (-not $a -or -not $a.Zip) { continue }
-            if ($a.Original -and (Test-Path -LiteralPath ([string]$a.Original))) { continue }
-            if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent ([string]$a.Zip)) ([string]$a.Top))) { continue }
-            $dt = [datetime]$a.Date
-            $arch += [pscustomobject]@{ Name = "$($a.Top) (archived)"; Path = [string]$a.Zip; LastActiveDt = $dt; Relative = (Format-Relative $dt); LastActive = $dt.ToString('yyyy-MM-dd HH:mm'); IsGit = $false; RemoteUrl = $null; Branch = ''; Dirty = $null; OriginHead = ''; HasUpstream = $false; Ahead = $null; BranchHint = ''; HasHistory = $false; HasPreset = $false; CostUsd = $null; CostText = ''; CostTip = ''; Archived = $true; Archive = $a }
-        }
+        $arch = @(ConvertTo-ArchivedRows $res0.Archives)
         @{ Added = $added; Removed = $removed; Skipped = (-not $rescanAllowed); Archived = $arch }
     }
     $update = @{
