@@ -66,7 +66,7 @@ For a fresh Claude conversation use right-click > **Launch > Claude session**, o
 
 ## Branch names (main, not master)
 
-- **New repositories start on `main`.** The Git menu's init, **+ New project** and **Create remote repository** use `git init -b main` (set `defaultBranch` in `config.json` to change it; your own git `init.defaultBranch` wins).
+- **New repositories start on `main`.** The Git menu's init, **+ New project** and **Create remote repository** use `git init -b main` (set `defaultBranch` in `config.json` to change it; git's own `init.defaultBranch` is ignored, because a machine-wide setting often still says `master`).
 - **Renaming is local-only.** **Git > Rename branch to main...** works only when there is no `origin`, or `origin` has no branches yet. If `origin` already has branches it changes nothing, because the host owns the default branch, pull request targets and branch protection.
 - **Renaming on the host is yours to do**, on the host, then sync this clone:
 

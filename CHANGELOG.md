@@ -4,6 +4,11 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.20.2 - 2026-12-10
+
+### Fixed
+- **New projects start on `main` even when git is configured for `master`.** The Git menu's init, + New project and Create remote repository now always use the `defaultBranch` setting (default `main`); git's own `init.defaultBranch` is no longer consulted. Archived projects also show in the list at startup, without clicking Refresh.
+
 ## 1.20.1 - 2026-12-09
 
 ### Fixed
