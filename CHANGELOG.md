@@ -4,9 +4,18 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
-## Unreleased
+## 1.20.0 - 2026-12-09
+
+### Added
+- **Free up space can now offer projects of any age.** Tick **Any age** in the Free up space window to list every project that is safe to delete, not just the ones idle for 90 days or more; the window remembers your choice. (#31)
+- **Archived projects stay in the list, with a Restore action.** A zip the Wrangler made whose folder is gone now shows in the project list as `<name> (archived)` (and under a new **Archived (zip)** entry in the state dropdown). Right-click it and choose **Restore ... from its zip...** to unzip it back; it never overwrites, checks the file count against the archive's note and keeps the zip. (#32)
 
 ### Changed
+- **The picker no longer restarts itself after most changes.** New project, Rename project, Show hidden folders and Settings > Projects folders now update the open list in place (a new project is selected, a renamed one keeps its place), instead of closing and reopening the window. Turning Cost or Status on or off, and installing an update, still restart. (#33)
+- **Startup timing is logged.** `app.log` gets one line per start with the time spent on each stage (finding folders, reading git state, compiling the theme and hotkey code, building the window), so a slow start can be measured. (#33)
+
+### Fixed
+- The menus did not follow the starting zoom level when the picker opened at a zoom other than 100%.
 - **The README now reads in layers: everyday use first, then administrators, then developers.** Each layer makes sense without the ones below it.
   - Top: a one-sentence summary, what it does in everyday words, and three steps to get started. Administrators get install, update and remove, a settings table with defaults (and what is off by default), a table of what the app reads, writes and sends, and troubleshooting. Developers get the pipeline, six sequence diagrams (launch, Claude status, delete, archive, remote audit, update check), the repo layout, test commands and the release process.
   - Corrected: Delete no longer needs a typed phrase (a tick box), the Status column is no longer called optional, `-RemoteScan` is listed with the other switches, and `statusNotify` is in the settings reference. Settings folder name fixed in `CLAUDE.md` (`workspace_app`).

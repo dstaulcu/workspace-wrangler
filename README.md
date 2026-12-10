@@ -121,6 +121,7 @@ A home folder with a size or file-count quota? **Settings > Disk usage audit...*
 
 - **Safe / Review**: the local copy can be deleted (it is on its remote, or it has none and you accept that).
 - **Archive first**: something git cannot restore stops a plain delete (uncommitted work, a stash, unpushed commits, no remote, untracked files, a plain non-git folder). **Archive selected...** zips the folder (a zip is one file, which is what a file-count quota needs) next to it (in the folder that holds the project; set `archiveFolder` or choose another folder in the Archive window to collect them elsewhere), reads every file back out of the zip, re-counts the source, and only then calls the zip good. The row becomes Safe and **Delete selected...** removes the original with the usual confirmation; the restore command (`Expand-Archive ...`) is shown there, in the log and inside the zip.
+- **Archived projects stay in the list.** Zips the Wrangler made (`<folder>-<date>-<time>.zip` holding a `WRANGLER-ARCHIVE.txt` note, next to your projects or in `archiveFolder`) whose folder is gone appear in the project list as `<name> (archived)`, with the state `archived`; the state dropdown has an **Archived (zip)** entry that shows only them. Right-click one and choose **Restore ... from its zip...** to unzip it back where it was (or next to the zip). Restore never overwrites (it refuses if something is already there), compares the number of files it restored with the count in the note, and always keeps the zip. A zip whose folder exists again is not listed.
 - **Blocked**: an open terminal tab, something that refers to the folder by path (Claude Code plugins, settings), a folder outside your projects folders, and similar. An archive does not change that.
 
 The detail pane lists the folders a build can recreate inside each project (`node_modules`, `.venv`, `target`, ...) with their size and file count, since those are the cheapest thing to remove. Set `quotaGB` / `quotaFiles` in `config.json` to see how much of your quota the projects use (your whole home folder counts, not just projects). The default location (beside the project) is inside your home folder when the project is, so those zips still count against the quota as one file each; choose an archive folder on another drive or a share to free the space. Archiving only reads the project; links (junctions, symlinks) inside are not stored. Only the project folders are audited; this does not measure the rest of your home folder.
@@ -167,7 +168,7 @@ Settings live outside the install folder, in `~\.config\workspace_app\`, so upda
 | `showStatus`, `statusNotify` | **on**, **on** | The Status column and the "needs you / done" notifications |
 | `showCost` | **off** | The estimated Claude Code cost column (turn on under Settings) |
 | `checkForUpdates` | **on** | Look for a newer release at startup, at most every `updateCheckHours` (24) |
-| `cleanupDays`, `cleanupParallel` | 90, 3 | Idle days before a project is offered for deleting its local copy; folders deleted at once |
+| `cleanupDays`, `cleanupParallel` | 90, 3 | Idle days before a project is offered for deleting its local copy (0 = any age; the Free up space window's "Any age" box sets and remembers it); folders deleted at once |
 | `quotaGB`, `quotaFiles` | **unset** | Your home folder quota, shown in the disk usage audit |
 | `archiveFolder` | **empty** | Empty = a zip next to its project; set it to collect zips elsewhere |
 | `theme`, `zoom` | `system`, 100 | Light or dark (follows Windows) and window size in percent |
@@ -185,7 +186,7 @@ The app runs as you. It needs no administrator rights and never changes the regi
 |---|---|
 | **Reads** | Your project folders (names, file times, git state through `git`). Claude Code's local files under `~\.claude` (whether a project has conversation history, which paths its settings and plugins refer to, and, only if cost is on, token counts). Other projects' `.claude\settings.json` and `.mcp.json`, to avoid deleting a folder something points at. On first run, VS Code and Claude Code history files, only to suggest project folders. |
 | **Writes** | The settings folder `~\.config\workspace_app\`: `config.json`, `presets.json`, `state.json` (last session, update check), `layouts.json`, `status-hooks.json` and `status\` (one tiny file per project), `app.log`, `costs.json` (only with cost on), `backup\` (after an update). Shortcuts when you run the installer. Zip files when you archive a project. |
-| **Changes outside its own folders, only after you confirm** | A project folder: `git init`, adding a remote, `git push` of the current branch (never forced), renaming a branch or a folder, creating a project, deleting a local copy. `cleanupPeriodDays` in `~\.claude\settings.json` (the one-time "keep Claude Code history?" question or the data health dialog), with a `.bak` backup and only that key. |
+| **Changes outside its own folders, only after you confirm** | A project folder: `git init`, adding a remote, `git push` of the current branch (never forced), renaming a branch or a folder, creating a project, restoring an archive (unzips into a new folder; never overwrites), deleting a local copy. `cleanupPeriodDays` in `~\.claude\settings.json` (the one-time "keep Claude Code history?" question or the data health dialog), with a `.bak` backup and only that key. |
 | **Leaves the machine** | The update check: one read of the public release list at `api.github.com`, at most daily (off with `checkForUpdates: false`); the update download only when you click **Update now**. Read-only `git ls-remote` to a project's own remote when you check a folder before deleting it. `gh`, `glab` or `az` calls when you create a remote, and read-only `gh` queries only when you open the remote audit. |
 | **Never sent** | Project names and paths, the Status files, cost figures, anything from your Claude conversations. The Claude Code sessions the app opens talk to Anthropic exactly as they would if you started them yourself; the app only adds a `--settings` file with hooks that write the local Status files. |
 
@@ -331,6 +332,26 @@ sequenceDiagram
   P->>A: assess with -ArchivedTo the zip
   A-->>P: Safe (data checks become notes)
   U->>P: Delete selected, then the delete flow above
+```
+
+**Restore an archive.** Archives are found by the same background refresh that reads git state; restoring never deletes anything.
+
+```mermaid
+sequenceDiagram
+  actor U as User
+  participant P as Picker list
+  participant R as Refresh runspace
+  participant X as WoUnzip (own thread)
+  P->>R: Refresh (Get-ArchiveZips over roots and archiveFolder)
+  R-->>P: zips named name-date-time.zip that hold name/WRANGLER-ARCHIVE.txt
+  P->>P: drop zips whose folder exists again, show the rest as (archived)
+  U->>P: Restore from its zip
+  P->>U: confirm destination (refuse if it exists)
+  P->>X: Start-RestoreJob (zip, destination, top folder, file count)
+  X->>X: extract to destination.restoring, reject paths outside the folder
+  X->>X: compare file count with the note
+  X-->>P: rename into place (or leave .restoring and report)
+  P->>P: Refresh and select the restored project
 ```
 
 **Remote audit.** On demand only, read-only, GitHub only.

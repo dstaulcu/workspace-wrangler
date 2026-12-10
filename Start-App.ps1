@@ -63,7 +63,8 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.19.1'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '1.20.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$script:StartClock = [System.Diagnostics.Stopwatch]::StartNew(); $script:StartMarks = New-Object System.Collections.ArrayList   # startup timing: Add-StartupMark / Write-StartupLog
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
 try {
@@ -920,6 +921,15 @@ function Set-OriginAndPush([string]$Dir, [string]$Url, [bool]$Push) {
 # Non-UI core. $Op: 'init' | 'remote'. $Opts (remote): Provider (github|gitlab|azure|url), Owner ('' = your own account),
 # Name, Visibility, Push, Host (gitlab), Url (url). Returns { Ok, Message }.
 # ---------------------------------------------------------------- app log and diagnostics (text for issue reports)
+# Startup timing: a mark per stage, written to app.log as one line when the window first shows (so slow starts can be diagnosed from real numbers).
+function Add-StartupMark([string]$Name) { try { [void]$script:StartMarks.Add(@{ N = $Name; T = [int]$script:StartClock.ElapsedMilliseconds }) } catch { } }
+function Write-StartupLog {
+    try {
+        $prev = 0; $parts = @()
+        foreach ($m in @($script:StartMarks)) { $parts += ('{0} {1} ms' -f $m.N, ($m.T - $prev)); $prev = $m.T }
+        Write-AppLog ('Startup: {0} ms to window{1}: {2}' -f $prev, $(if ($Restarted) { ' (restart)' } else { '' }), ($parts -join ', '))
+    } catch { }
+}
 function Write-AppLog([string]$Message) {
     try {
         New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
@@ -1262,7 +1272,7 @@ function Show-HiddenFoldersDialog($OwnerForm, [string[]]$Names) {
     $dlg.AcceptButton = $ok; $dlg.CancelButton = $cancel
     $dlg.Controls.AddRange(@($l, $lb, $ok, $cancel))
     $tip = New-ThemedToolTip
-    $tip.SetToolTip($ok, 'Remove the selected names from the hidden list. The picker restarts to list them again.')
+    $tip.SetToolTip($ok, 'Remove the selected names from the hidden list. They are listed again right away.')
     $tip.SetToolTip($lb, 'Folder names saved as "ignore" in config.json. Hold Ctrl or Shift to select several.')
     $ok.Add_Click({
         if ($lb.SelectedItems.Count -eq 0) { [void][System.Windows.Forms.MessageBox]::Show($dlg, 'Select the folders to show again first.', 'Hidden folders', 'OK', 'Information'); return }
@@ -1508,9 +1518,11 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
     $lDays = New-Object System.Windows.Forms.Label; $lDays.Text = 'Not used for at least'; $lDays.AutoSize = $true; $lDays.Location = New-Object System.Drawing.Point(12, 16)
     $num = New-Object System.Windows.Forms.NumericUpDown; $num.Minimum = 0; $num.Maximum = 3650; $num.Value = [Math]::Max(0, [Math]::Min(3650, [int]$Opts.Days)); $num.Location = New-Object System.Drawing.Point(150, 12); $num.Width = 64
     $lDays2 = New-Object System.Windows.Forms.Label; $lDays2.Text = 'days'; $lDays2.AutoSize = $true; $lDays2.Location = New-Object System.Drawing.Point(220, 16)
-    $chkSafe = New-Object System.Windows.Forms.CheckBox; $chkSafe.Text = 'Hide blocked'; $chkSafe.AutoSize = $true; $chkSafe.Location = New-Object System.Drawing.Point(290, 14)
+    $chkAny = New-Object System.Windows.Forms.CheckBox; $chkAny.Text = 'Any age'; $chkAny.AutoSize = $true; $chkAny.Location = New-Object System.Drawing.Point(280, 14); $chkAny.Checked = ([int]$Opts.Days -le 0); $num.Enabled = -not $chkAny.Checked
+    $ctx.LastDays = $(if ([int]$Opts.Days -gt 0) { [int]$Opts.Days } else { 90 })
+    $chkSafe = New-Object System.Windows.Forms.CheckBox; $chkSafe.Text = 'Hide blocked'; $chkSafe.AutoSize = $true; $chkSafe.Location = New-Object System.Drawing.Point(380, 14)
     $btnAgain = New-Object System.Windows.Forms.Button; $btnAgain.Text = 'Check again'; $btnAgain.Size = New-Object System.Drawing.Size(110, 28); $btnAgain.Location = New-Object System.Drawing.Point(878, 10); $btnAgain.Anchor = 'Top,Right'
-    if ($ctx.Mode -ne 'discover') { $lDays.Visible = $false; $num.Visible = $false; $lDays2.Visible = $false }
+    if ($ctx.Mode -ne 'discover') { $lDays.Visible = $false; $num.Visible = $false; $lDays2.Visible = $false; $chkAny.Visible = $false; $chkSafe.Location = New-Object System.Drawing.Point(12, 14) }
     $intro = New-Object System.Windows.Forms.Label; $intro.AutoSize = $false; $intro.UseMnemonic = $false; $intro.Location = New-Object System.Drawing.Point(12, 44); $intro.Size = New-Object System.Drawing.Size(976, 36); $intro.Anchor = 'Top,Left,Right'
     $introBase = $(if ($ctx.Mode -eq 'audit') { 'Every project, biggest first. Verdict: Safe/Review = delete the local copy (it is on its remote); Archive first = zip it, then delete the original (a zip is one file, which is what a file-count quota needs); Blocked = something prevents removal.' } elseif ($ctx.Mode -eq 'discover') { 'Projects that are clean, on a remote and idle for a while, oldest first. Each one is checked against its remote in the background; only rows marked Safe or Review can be deleted. Select rows, then use Delete selected.' } else { 'Each selected project is checked against its remote. Rows marked Safe or Review can be deleted; Blocked rows say why they cannot.' })
     $intro.Text = $introBase
@@ -1532,9 +1544,10 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
     $bClose = & $mkBtn 'Close' 906 82 'Bottom,Right'
     $bClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $dlg.CancelButton = $bClose
     $st = New-Object System.Windows.Forms.Label; $st.AutoSize = $false; $st.AutoEllipsis = $true; $st.UseMnemonic = $false; $st.Location = New-Object System.Drawing.Point(12, 590); $st.Size = New-Object System.Drawing.Size(976, 22); $st.Anchor = 'Bottom,Left,Right'
-    $dlg.Controls.AddRange(@($lDays, $num, $lDays2, $chkSafe, $btnAgain, $intro, $lv, $detail, $sum, $bFolder, $bCmd, $bIn, $bFetch, $bArc, $bDel, $bClose, $st))
+    $dlg.Controls.AddRange(@($lDays, $num, $lDays2, $chkAny, $chkSafe, $btnAgain, $intro, $lv, $detail, $sum, $bFolder, $bCmd, $bIn, $bFetch, $bArc, $bDel, $bClose, $st))
     $tip = New-ThemedToolTip
     $tip.SetToolTip($num, 'Only projects whose last commit, file change or Claude Code session is at least this many days old are listed (config: cleanupDays).')
+    $tip.SetToolTip($chkAny, 'List every project whatever its age (saved as cleanupDays 0 in config.json). Handy for archiving: a zip keeps everything, so age does not matter. Projects that are open, dirty, ahead of their remote or without one are still not offered here; the Disk usage audit lists them all.')
     $tip.SetToolTip($chkSafe, 'Hide the rows that cannot be deleted (Blocked), leaving Safe and Review rows.')
     $tip.SetToolTip($btnAgain, 'Check every listed project again (read-only; asks each remote what it has).')
     $tip.SetToolTip($bFolder, 'Open the first selected folder in File Explorer.')
@@ -1738,7 +1751,12 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
 
     $selectedResults = { @($lv.SelectedItems | ForEach-Object { $p = [string]$_.Tag; if ($ctx.Results.ContainsKey($p)) { $ctx.Results[$p] } }) }.GetNewClosure()
     $lv.Add_SelectedIndexChanged({ & $showDetail }.GetNewClosure())
-    $num.Add_ValueChanged({ & $redraw; & $setStatus 'Showing projects idle for at least that many days.' }.GetNewClosure())
+    $num.Add_ValueChanged({ & $redraw; & $setStatus $(if ([int]$num.Value -le 0) { 'Showing projects of any age.' } else { 'Showing projects idle for at least that many days.' }) }.GetNewClosure())
+    $chkAny.Add_CheckedChanged({
+        if ($chkAny.Checked) { if ([int]$num.Value -gt 0) { $ctx.LastDays = [int]$num.Value }; $num.Value = 0; $num.Enabled = $false }
+        else { $num.Enabled = $true; $num.Value = [Math]::Max(1, [Math]::Min(3650, [int]$ctx.LastDays)) }
+        $btnAgain.PerformClick()   # more (or fewer) projects qualify now: check them
+    }.GetNewClosure())
     $chkSafe.Add_CheckedChanged({ & $redraw }.GetNewClosure())
     $btnAgain.Add_Click({
         $rowsNow = @($ctx.AllRows | Where-Object { $ctx.Mode -ne 'discover' -or (& $Fn.Candidate $_ ([int]$num.Value) $Opts.Open) })
@@ -1888,8 +1906,10 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
         if ($lv.Items.Count -and $ctx.Mode -ne 'discover') { $lv.Items[0].Selected = $true }
     }.GetNewClosure())
     [void]$dlg.ShowDialog($OwnerForm)
+    $daysNow = [int]$num.Value
     $checkTimer.Dispose(); $delTimer.Dispose(); $arcTimer.Dispose(); $dlg.Dispose()
-    @{ Deleted = @($ctx.Deleted); Freed = [long]$ctx.Freed; Archived = @($ctx.Archives.Keys) }
+    if ($ctx.Mode -eq 'discover' -and $Fn.SaveDays -and $daysNow -ne [int]$Opts.Days) { & $Fn.SaveDays $daysNow }   # remembered: also what Cleanup candidates and -CleanupScan use
+    @{ Deleted = @($ctx.Deleted); Freed = [long]$ctx.Freed; Archived = @($ctx.Archives.Keys); Days = $(if ($ctx.Mode -eq 'discover') { $daysNow } else { $null }) }
 }
 
 # Opens the cleanup window for the picker (Mode 'selected': the rows you right-clicked; 'discover': candidates among every row). $CleanupFn is built in the main flow.
@@ -2235,6 +2255,52 @@ public class WoZip {
     Done = true;
   }
 }
+// Puts an archive back: extracts "<top>/..." from the zip into "<Dest>.restoring", checks the file count against the note, then renames it to Dest.
+// Never overwrites (Dest must not exist), never deletes anything (a failed attempt leaves ".restoring" for the user to look at), never touches the zip.
+public class WoUnzip {
+  public string Zip, Dest, Top, Error;
+  public long ExpectFiles, Files, Bytes, TotalFiles;
+  public volatile bool Done, Cancel;
+  Thread th;
+  public WoUnzip(string zip, string dest, string top, long expectFiles) { Zip = zip; Dest = dest.TrimEnd('\\'); Top = top; ExpectFiles = expectFiles; }
+  public void Start() { th = new Thread(Run); th.IsBackground = true; th.Start(); }
+  static string LP(string p) { if (p.StartsWith("\\\\?\\")) return p; if (p.StartsWith("\\\\")) return "\\\\?\\UNC\\" + p.Substring(2); return "\\\\?\\" + p; }
+  void Run() {
+    string tmp = Dest + ".restoring";
+    try {
+      if (Directory.Exists(LP(Dest)) || File.Exists(LP(Dest))) throw new IOException("Something already exists at " + Dest + ". Nothing was restored.");
+      if (Directory.Exists(LP(tmp))) throw new IOException("A leftover " + tmp + " exists from an earlier attempt. Look at it, remove it yourself, then restore again.");
+      string prefix = Top + "/", note = prefix + "WRANGLER-ARCHIVE.txt"; byte[] buf = new byte[81920];
+      Directory.CreateDirectory(LP(tmp));
+      string tmpFull = tmp.TrimEnd('\\') + "\\";
+      using (FileStream fs = new FileStream(LP(Zip), FileMode.Open, FileAccess.Read, FileShare.Read))
+      using (ZipArchive za = new ZipArchive(fs, ZipArchiveMode.Read)) {
+        foreach (ZipArchiveEntry e in za.Entries) { string n0 = e.FullName.Replace('\\', '/'); if (!n0.EndsWith("/") && n0 != note) TotalFiles++; }
+        foreach (ZipArchiveEntry e in za.Entries) {
+          if (Cancel) throw new OperationCanceledException("Cancelled.");
+          string name = e.FullName.Replace('\\', '/');
+          if (name == note) continue;
+          if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) throw new IOException("The zip holds an entry outside its project folder (" + e.FullName + "). Nothing was trusted; see " + tmp);
+          string rel = name.Substring(prefix.Length);
+          if (rel.Length == 0) continue;
+          foreach (string seg in rel.Split('/')) { if (seg == ".." || seg.IndexOf(':') >= 0) throw new IOException("The zip holds an unsafe path (" + e.FullName + "). See " + tmp); }
+          string target = tmpFull + rel.Replace('/', '\\').TrimEnd('\\');
+          if (name.EndsWith("/")) { Directory.CreateDirectory(LP(target)); continue; }
+          Directory.CreateDirectory(LP(Path.GetDirectoryName(target)));
+          using (Stream s = e.Open())
+          using (FileStream o = new FileStream(LP(target), FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920)) {
+            int n; while ((n = s.Read(buf, 0, buf.Length)) > 0) { if (Cancel) throw new OperationCanceledException("Cancelled."); o.Write(buf, 0, n); Bytes += n; }
+          }
+          try { File.SetLastWriteTime(LP(target), e.LastWriteTime.LocalDateTime); } catch (Exception) { }
+          Files++;
+        }
+      }
+      if (ExpectFiles >= 0 && Files != ExpectFiles) throw new IOException("The zip gave " + Files + " file(s) but its note says " + ExpectFiles + ". The files are in " + tmp + " for you to check; nothing was moved into place.");
+      Directory.Move(LP(tmp), LP(Dest));
+    } catch (Exception ex) { Error = ex.Message; }
+    Done = true;
+  }
+}
 '@
 }
 
@@ -2242,6 +2308,40 @@ public class WoZip {
 function Get-ArchiveRestoreCommand([string]$Zip, [string]$Dir) {
     $parent = Split-Path -Parent $Dir
     'powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath ''' + ($Zip -replace "'", "''") + ''' -DestinationPath ''' + ($parent -replace "'", "''") + '''"'
+}
+
+# Starts restoring an archive on a background thread (poll .Done / .Error / .Files / .TotalFiles). Refuses an existing destination.
+function Start-RestoreJob([string]$Zip, [string]$Dest, [string]$Top, [long]$ExpectFiles) {
+    Initialize-ZipType
+    $j = New-Object WoUnzip $Zip, $Dest, $Top, $ExpectFiles
+    $j.Start(); $j
+}
+
+# Archives this app made: "<folder>-yyyyMMdd-HHmm[-n].zip" in each of $Folders (not recursive) that holds "<folder>/WRANGLER-ARCHIVE.txt".
+# Cheap name test first, then only that one entry is read. Runs on the refresh runspace (listed in its $fns), so it uses nothing else from the script.
+function Get-ArchiveZips([string[]]$Folders) {
+    $out = @()
+    try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop } catch { return $out }
+    $seen = @{}
+    foreach ($d in @($Folders)) {
+        if (-not $d -or -not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+        foreach ($z in @(Get-ChildItem -LiteralPath $d -File -Filter '*.zip' -ErrorAction SilentlyContinue)) {
+            $key = $z.FullName.ToLowerInvariant(); if ($seen.ContainsKey($key)) { continue }; $seen[$key] = $true
+            if ($z.Name -notmatch '^(?<n>.+)-\d{8}-\d{4}(-\d+)?\.zip$') { continue }
+            $top = $Matches['n']; $za = $null
+            try {
+                $za = [System.IO.Compression.ZipFile]::OpenRead($z.FullName)
+                $e = $za.GetEntry($top + '/WRANGLER-ARCHIVE.txt')
+                if (-not $e) { continue }
+                $sr = New-Object System.IO.StreamReader($e.Open()); try { $note = $sr.ReadToEnd() } finally { $sr.Dispose() }
+                $orig = ''; if ($note -match '(?m)^Original folder:\s*(.+?)\s*$') { $orig = $Matches[1] }
+                $files = -1L; if ($note -match '(?m)^Files:\s*(\d+)') { $files = [long]$Matches[1] }
+                $remote = ''; if ($note -match '(?m)^Remote:\s*(.+?)\s*$' -and $Matches[1] -ne '(none)') { $remote = $Matches[1] }
+                $out += [pscustomobject]@{ Zip = $z.FullName; Top = $top; Original = $orig; Files = $files; Remote = $remote; ZipBytes = [long]$z.Length; Date = $z.LastWriteTime }
+            } catch { } finally { if ($za) { $za.Dispose() } }
+        }
+    }
+    $out
 }
 
 # Starts zipping $Dir into $Zip on a background thread and returns the WoZip job (poll .Done / .Error / .Bytes / .Phase). Refuses a zip inside the folder itself.
@@ -3740,7 +3840,9 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     foreach ($r in $Rows) { if ($r.RemoteUrl) { $ctx.Remote[$r.Path] = $r.RemoteUrl } }
     foreach ($p in $Preselect)    { [void]$ctx.Sel.Add($p) }   # e.g. a project just made with New project; nothing else starts selected
     $ctx.LastSession = @($LastSession | Where-Object { $_ })
-    $ctx.CleanupDays = $(if ($Actions -and $Actions.CleanupDays) { [int]$Actions.CleanupDays } else { 90 })   # idle days after which a project shows under 'Cleanup candidates'
+    $ctx.Archived = @(); $ctx.ArchivedMap = @{}   # zips this app made whose folder is gone: shown beside the projects, never part of $Rows
+    $ctx.SelectAfter = @(); $ctx.AfterNote = ''; $ctx.RefreshAgain = $false   # an in-place reload (New/Rename project, Projects folders, Hidden folders) asks for these when its refresh finishes
+    $ctx.CleanupDays = $(if ($Actions -and $null -ne $Actions.CleanupDays) { [int]$Actions.CleanupDays } else { 90 })   # idle days after which a project shows under 'Cleanup candidates'
 
     $form = New-ThemedForm
     $iconFile = Join-Path $PSScriptRoot 'assets\app.ico'
@@ -3758,7 +3860,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $btnClearFilter.TabStop = $false   # always enabled so the x stays readable; with an empty filter it does nothing
     $stateBox = New-Object System.Windows.Forms.ComboBox
     $stateBox.DropDownStyle = 'DropDownList'; $stateBox.Location = New-Object System.Drawing.Point(308, 12); $stateBox.Width = 124
-    [void]$stateBox.Items.AddRange(@('All projects', 'Dirty (uncommitted)', 'Clean', 'Open in terminal', 'Not open', 'Not a git repo', 'Cleanup candidates')); $stateBox.SelectedIndex = 0
+    [void]$stateBox.Items.AddRange(@('All projects', 'Dirty (uncommitted)', 'Clean', 'Open in terminal', 'Not open', 'Not a git repo', 'Cleanup candidates', 'Archived (zip)')); $stateBox.SelectedIndex = 0
     $hint = New-Object System.Windows.Forms.Label
     $hint.Text = 'Click or Ctrl/Shift-click projects, then Launch or right-click.'
     $hint.Location = New-Object System.Drawing.Point(546, 16); $hint.AutoSize = $true
@@ -4047,6 +4149,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $f = $filterBox.Text.Trim()
         $sf = $stateBox.SelectedIndex
         $list = @($Rows)
+        if ($sf -eq 7) { $list = @($ctx.Archived) } elseif ($sf -eq 0 -and $ctx.Archived.Count) { $list = @($list) + @($ctx.Archived) }
         $stOf = { param($r) & $ctx.StOf ([string]$r.Path) ([string]$r.Name) }
         if ($ctx.StatusOn -and $ctx.SortCol -eq $ctx.StatusCol) {
             $list = @($list | Sort-Object -Property { switch (& $stOf $_) { 'waiting' { 6 } 'cutoff' { 5 } 'done' { 4 } 'working' { 3 } 'closed' { 2 } 'exited' { 1 } default { 0 } } } -Descending:([bool]$ctx.SortDesc))
@@ -4069,13 +4172,14 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
             if ($f -and $r.Name.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and $r.Path.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and ([string]$r.Branch).IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
             $isOpen = $ctx.Running.Contains($r.Name)
             $stNow = ''; if ($ctx.StatusOn) { $stNow = & $stOf $r }
-            $keep = switch ($sf) { 1 { $r.Dirty -eq $true } 2 { $r.Dirty -eq $false } 3 { $isOpen } 4 { -not $isOpen } 5 { -not $r.IsGit } 6 { & $Actions.IsCandidate $r $ctx.CleanupDays @($ctx.Running) } 7 { $stNow -eq 'waiting' } 8 { $stNow -eq 'cutoff' } default { $true } }
+            $keep = switch ($sf) { 7 { $true } 1 { $r.Dirty -eq $true } 2 { $r.Dirty -eq $false } 3 { $isOpen } 4 { -not $isOpen } 5 { -not $r.IsGit } 6 { & $Actions.IsCandidate $r $ctx.CleanupDays @($ctx.Running) } 8 { $stNow -eq 'waiting' } 9 { $stNow -eq 'cutoff' } default { $true } }
             if (-not $keep) { continue }
             $it = New-Object System.Windows.Forms.ListViewItem($r.Name)
             $open = ''
             if ($isOpen) { $open = [string][char]0x25CF }
             $st = ''
             if ($r.Dirty -eq $true) { $st = 'dirty' } elseif ($r.Dirty -eq $false) { $st = 'clean' }
+            if ($r.Archived) { $st = 'archived' }
             [void]$it.SubItems.Add($open); [void]$it.SubItems.Add($r.Relative); [void]$it.SubItems.Add($r.LastActive)
             $gh = ''
             if ($r.RemoteUrl) { $gh = ($r.RemoteUrl -replace '^https://', '') -replace '^github\.com/', '' }
@@ -4245,22 +4349,26 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $res = $null
         try { $res = & $OnFactsDone $t } catch { $err = $_.Exception.Message }
         if ($err) { $status.Text = "Could not refresh: $err"; & $fill; return }   # rows may already have changed: redraw
+        if ($res -and $null -ne $res.Archived) { $ctx.Archived = @($res.Archived); $ctx.ArchivedMap = @{}; foreach ($a in $ctx.Archived) { $ctx.ArchivedMap[[string]$a.Path] = $a } }
         # Keep newest-activity-first order (sorted in place so every closure still sees the same list).
         $sorted = @($Rows | Sort-Object LastActiveDt -Descending)
         if ($Rows -is [System.Collections.IList] -and -not $Rows.IsFixedSize) { $Rows.Clear(); $Rows.AddRange($sorted) } else { for ($i = 0; $i -lt $sorted.Count; $i++) { $Rows[$i] = $sorted[$i] } }
         foreach ($r in $Rows) { if ($r.RemoteUrl) { $ctx.Remote[$r.Path] = $r.RemoteUrl } else { [void]$ctx.Remote.Remove($r.Path) } }
         # Forget selected paths and remote links of projects that no longer exist (deleted while the picker was open).
-        $live = @{}; foreach ($r in $Rows) { $live[[string]$r.Path] = $true }
+        $live = @{}; foreach ($r in $Rows) { $live[[string]$r.Path] = $true }; foreach ($a in $ctx.Archived) { $live[[string]$a.Path] = $true }
         foreach ($p in @($ctx.Sel)) { if (-not $live.ContainsKey([string]$p)) { [void]$ctx.Sel.Remove($p) } }
         foreach ($k in @($ctx.Remote.Keys)) { if (-not $live.ContainsKey([string]$k)) { [void]$ctx.Remote.Remove($k) } }
         & $fill
         $extra = ''; if ($res -and ($res.Added -or $res.Removed)) { $extra = " ($($res.Added) new, $($res.Removed) gone)" } elseif ($res -and $res.Skipped) { $extra = ' (folders not rescanned: the list was narrowed by a command-line switch)' }
         $costNote = ''; if ($ctx.CostOn) { $sum = 0.0; $n = 0; foreach ($r in $Rows) { if ($null -ne $r.CostUsd) { $sum += [double]$r.CostUsd; $n++ } }; $costNote = ' Cost so far: $' + $sum.ToString('N2') + " across $n project(s)." }
         $status.Text = ('{0} open project(s); {1} project(s) refreshed{2}.' -f $ctx.Running.Count, @($Rows).Count, $extra) + $costNote
+        if ($ctx.SelectAfter.Count) { & $setSelection @($ctx.SelectAfter | Where-Object { $live.ContainsKey([string]$_) }); $ctx.SelectAfter = @() }   # e.g. the project New project just made
+        if ($ctx.AfterNote) { $status.Text = $ctx.AfterNote + ' ' + $status.Text; $ctx.AfterNote = '' }
+        if ($ctx.RefreshAgain) { $ctx.RefreshAgain = $false; & $ctx.DoRefresh }
     }.GetNewClosure())
-    $btnRefresh.Add_Click({
+    $doRefresh = {
         & $refresh
-        if ($ctx.FactsTask) { return }
+        if ($ctx.FactsTask) { $ctx.RefreshAgain = $true; return }   # one is running: run another as soon as it ends (the list may have changed since it looked)
         $task = $null
         try { if ($OnFactsStart) { $task = & $OnFactsStart } } catch { $status.Text = "Could not refresh: $($_.Exception.Message)"; return }
         if ($task) {
@@ -4269,7 +4377,9 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         } else {
             $status.Text = '{0} open project(s) found. Git info is off (gitInfo in config.json), so only open tabs were refreshed.' -f $ctx.Running.Count
         }
-    }.GetNewClosure())
+    }.GetNewClosure()
+    $ctx.DoRefresh = $doRefresh
+    $btnRefresh.Add_Click({ & $doRefresh }.GetNewClosure())
     # Arrange: pick a style from a menu. Shift while choosing = ignore saved spots.
     $arrMenu = New-Object System.Windows.Forms.ContextMenuStrip
     foreach ($opt in @(@('Cascade (overlapping, title bars visible)', 'cascade'), @('Tile in a grid', 'grid'), @('Side by side (columns)', 'columns'), @('Stacked (rows)', 'rows'), @('-', ''), @('Reset window size (keep positions)', 'resize'), @('Restore saved layout only', 'none'))) {
@@ -4412,14 +4522,46 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $reloadAfter = {
         param($res)
         if ($res.Ok) {
-            [void][System.Windows.Forms.MessageBox]::Show($form, "$($res.Message)`n`nThe picker will restart to reload the list.", 'Done', 'OK', 'Information')
-            & $Update.Restart; $form.Close()
+            if ($Actions.CanRescan) {
+                # In place: the same refresh as the Refresh button (it adds new folders and drops gone ones), then select the new/renamed project.
+                & $Actions.Reloaded
+                if ($res.Path) { $ctx.SelectAfter = @([string]$res.Path) }
+                $ctx.LastSession = @(& $Actions.GetLast | Where-Object { $_ })
+                $ctx.AfterNote = [string]$res.Message; $status.Text = [string]$res.Message
+                & $ctx.DoRefresh
+            } else {
+                # The list was narrowed by a command-line switch, so Refresh does not rescan folders: start a normal picker instead.
+                [void][System.Windows.Forms.MessageBox]::Show($form, "$($res.Message)`n`nThe picker will restart to reload the list.", 'Done', 'OK', 'Information')
+                & $Update.Restart; $form.Close()
+            }
         } elseif ($res.Message -and $res.Message -ne 'Cancelled.') {
             $status.Text = [string]$res.Message
             [void][System.Windows.Forms.MessageBox]::Show($form, [string]$res.Message, 'Could not complete that', 'OK', 'Warning')
         } else { $status.Text = 'Cancelled.' }
     }.GetNewClosure()
+    $reloadInPlace = {
+        param([string]$Msg)
+        if ($Actions -and $Actions.CanRescan) { & $Actions.Reloaded; $ctx.LastSession = @(& $Actions.GetLast | Where-Object { $_ }); $ctx.AfterNote = $Msg; $status.Text = $Msg; & $ctx.DoRefresh }
+        else { & $Update.Restart; $form.Close() }   # the list was narrowed by a command-line switch, which a rescan would widen
+    }.GetNewClosure()
     $actNewProject = { & $reloadAfter (& $Actions.NewProject $form) }.GetNewClosure()
+    # Restore an archived project from its zip (listed under "Archived (zip)"): extract next to where it was, check the file count, never delete the zip.
+    $actRestore = {
+        param([string]$ZipPath)
+        $e = $ctx.ArchivedMap[$ZipPath]; if (-not $e) { $status.Text = 'That archive is no longer listed.'; return }
+        $a = $e.Archive
+        $dest = Join-Path (Split-Path -Parent ([string]$a.Zip)) ([string]$a.Top)   # next to the zip, which is where Archive puts it by default
+        if ($a.Original -and (Test-Path -LiteralPath (Split-Path -Parent ([string]$a.Original)) -PathType Container)) { $dest = [string]$a.Original }
+        if (Test-Path -LiteralPath $dest) { [void][System.Windows.Forms.MessageBox]::Show($form, "Something already exists at:`n$dest`n`nNothing was restored. Move or rename it first.", 'Restore archive', 'OK', 'Warning'); return }
+        $q = "Restore $($a.Top) from its zip?`n`nZip:  $($a.Zip)`nInto: $dest`n" + $(if ($a.Files -ge 0) { "Files: $($a.Files)`n" } else { '' }) + "`nThe zip is kept. When it finishes, the number of files restored is compared with the count in the archive's note."
+        if ([System.Windows.Forms.MessageBox]::Show($form, $q, 'Restore archive', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { $status.Text = 'Cancelled.'; return }
+        $job = & $Actions.RestoreStart $a.Zip $dest $a.Top $a.Files
+        $form.Enabled = $false
+        try { while (-not $job.Done) { $status.Text = "Restoring $($a.Top): $($job.Files) of $($job.TotalFiles) file(s)..."; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 } } finally { $form.Enabled = $true }
+        if ($job.Error) { $status.Text = "Could not restore: $($job.Error)"; [void][System.Windows.Forms.MessageBox]::Show($form, [string]$job.Error, 'Could not restore', 'OK', 'Warning'); return }
+        $ctx.SelectAfter = @($dest); $ctx.AfterNote = "Restored $($a.Top) ($($job.Files) files) to $dest; the zip was kept."; $status.Text = $ctx.AfterNote
+        & $ctx.DoRefresh
+    }.GetNewClosure()
     # Reopen last session: the projects you launched last time (state.json "last"), launched only when you ask for it.
     $ctx.LastRows = {
         $want = @($ctx.LastSession)
@@ -4459,6 +4601,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $afterCleanup = {
         param($res)
         if (-not $res) { return }
+        if ($null -ne $res.Days) { $ctx.CleanupDays = [int]$res.Days }   # the Free up space window remembers its days (0 = any age); so does the Cleanup candidates filter
         $gone = @($Rows | Where-Object { @($res.Deleted) -contains [string]$_.Path })
         foreach ($r in $gone) { [void]$ctx.Sel.Remove([string]$r.Path); [void]$ctx.Remote.Remove([string]$r.Path); $Rows.Remove($r) }
         if ($gone.Count) { & $fill; $status.Text = "Deleted $($gone.Count) local folder(s) and freed $(& $Actions.Bytes $res.Freed). Each one is on its remote; the log has the command and how to restore it." }
@@ -4491,6 +4634,13 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         param($s, $e)
         $s.Items.Clear()
         $sel = @(& $selRows)
+        $arSel = @($ctx.Sel | Where-Object { $ctx.ArchivedMap.ContainsKey([string]$_) })
+        if (-not $sel.Count -and $arSel.Count -eq 1) {   # an archived project (a zip this app made): the one thing to do with it is restore it
+            $ae = $ctx.ArchivedMap[[string]$arSel[0]]
+            $rm = $s.Items.Add("Restore $($ae.Archive.Top) from its zip..."); $rm.ToolTipText = 'Unzip it back where it was (or next to the zip), check the file count against the archive note, and keep the zip.'
+            $rm.Tag = @{ Fn = $actRestore; A = @([string]$arSel[0]) }; $rm.Add_Click($menuClick)
+            return
+        }
         if (-not $sel.Count) {   # right-click on empty space: New project, and Reopen last session when there is one
             $np = $s.Items.Add('New project...'); $np.ToolTipText = 'Create a new project folder in your projects folder (optionally git init, README, open in IDE).'
             $np.Tag = @{ Fn = $actNewProject; A = @() }; $np.Add_Click($menuClick)
@@ -4605,8 +4755,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $keep = Show-HiddenFoldersDialog $form $hidden
         if ($null -eq $keep) { return }
         [void](& $Actions.SetHidden @($keep))
-        [void][System.Windows.Forms.MessageBox]::Show($form, "Those folders will be listed again.`n`nThe picker will restart to reload the list.", 'Done', 'OK', 'Information')
-        & $Update.Restart; $form.Close()
+        & $reloadInPlace 'Those folders are listed again.'
     }.GetNewClosure())
     $miCfg.Add_Click({
         try {
@@ -4622,10 +4771,10 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         } catch { $status.Text = "Could not open presets.json: $_" }
     }.GetNewClosure())
     $btnNew.Add_Click({ & $actNewProject }.GetNewClosure())
-    $miRoot.ToolTipText = 'Choose which folders hold your projects (each subfolder is a project; you can use several). Saved as "roots" in config.json; the picker restarts.'
+    $miRoot.ToolTipText = 'Choose which folders hold your projects (each subfolder is a project; you can use several). Saved as "roots" in config.json.'
     $miRoot.Add_Click({
         $p = & $Actions.ChooseRoot
-        if ($p) { & $Update.Restart; $form.Close() }
+        if ($p) { & $reloadInPlace 'Project folders changed.' }
     }.GetNewClosure())
     $miCost.Checked = $ctx.CostOn
     $miCost.ToolTipText = "Add a Cost column: each project's estimated Claude Code cost, from Claude Code's local session files (read-only; the picker restarts)."
@@ -4689,7 +4838,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     if ($ctx.Themed) {
         [WoTheme]::add_Changed($onZoomChanged); [WoTheme]::add_ZoomStepped($onZoomStepped)
         $form.Add_FormClosed({ [WoTheme]::remove_Changed($onZoomChanged); [WoTheme]::remove_ZoomStepped($onZoomStepped); [WoTheme]::remove_Changed($onThemeChanged) }.GetNewClosure())
-        $form.Add_Shown({ & $onZoomChanged $null $null }.GetNewClosure())   # menus follow the starting zoom too (the form is scaled on Load)
+        $form.Add_Shown({ $onZoomChanged.Invoke($null, $null) }.GetNewClosure())   # menus follow the starting zoom too (the form is scaled on Load)
     }
     $miHealth.ToolTipText = 'Check whether Claude Code keeps its session history long enough for cost and usage review, and what telemetry is on.'
     $miHealth.Add_Click({ if ($Actions -and $Actions.Health) { & $Actions.Health $form } }.GetNewClosure())
@@ -4744,6 +4893,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
 
     & $fill
     $form.Add_Shown({
+        if ($Actions -and $Actions.StartupShown) { & $Actions.StartupShown }
         $form.TopMost = $true; $form.Activate(); $form.TopMost = $false
         $filterBox.Focus(); & $refresh
         $nLast = @(& $ctx.LastRows).Count
@@ -4771,7 +4921,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $spec = ConvertTo-HotkeySpec ([string]$cfg.hotkey)
     if ($spec) {
         try {
-            Initialize-HotkeyType
+            Initialize-HotkeyType; Add-StartupMark 'hotkey compile'
             $hk = New-Object WoHotkey
             if ($hk.Register($spec.Mods, $spec.Vk)) {
                 # Pressing it cascades every open workspace, then brings the Wrangler itself up on top of them.
@@ -5063,7 +5213,7 @@ function Invoke-NewProject($Opts) {
     $notes = @("Created $path")
     if ($Opts.GitInit) { $g = Invoke-GitOp 'init' $path $null; if ($g.Ok) { $notes += 'initialized git' } else { $notes += "git init failed ($($g.Message))" } }
     if ($Opts.Readme) { try { Set-Content -LiteralPath (Join-Path $path 'README.md') -Value "# $($Opts.Name)`r`n" -Encoding UTF8; $notes += 'added README.md' } catch { $notes += "README failed: $_" } }
-    $state.select = @($path); Save-State         # selected in the list after the picker restarts (last session is left alone)
+    $state.select = @($path); Save-State         # selected in the list (the in-place reload does this once its refresh finishes; this is the fallback for a restart) (last session is left alone)
     if ($Opts.OpenIde) { $notes += (Invoke-OpenIde @($path)) }
     $r.Ok = $true; $r.Message = ($notes -join '; ') + '.'
     $r
@@ -5071,7 +5221,7 @@ function Invoke-NewProject($Opts) {
 
 # Renames a project folder and moves what refers to it by name or path. { Ok, Message }.
 function Invoke-RenameProject($Row, [string]$NewName, [string]$Note = '') {
-    $r = [pscustomobject]@{ Ok = $false; Message = '' }
+    $r = [pscustomobject]@{ Ok = $false; Message = ''; Path = '' }
     $old = [string]$Row.Path; $parent = Split-Path -Parent $old; $new = Join-Path $parent $NewName
     $err = Test-ProjectName $NewName $parent $Row.Name
     if ($err) { $r.Message = $err; return $r }
@@ -5109,7 +5259,7 @@ function Invoke-RenameProject($Row, [string]$NewName, [string]$Note = '') {
     if ($state.pending.ContainsKey($old)) { $state.pending.Remove($old) }
     if ($Note.Trim()) { $state.pending[$new] = $Note.Trim(); $notes += 'Claude will be told about the rename on its next launch' }
     Save-State
-    $r.Ok = $true; $r.Message = ($notes -join '; ') + '.'
+    $r.Ok = $true; $r.Path = $new; $r.Message = ($notes -join '; ') + '.'
     $r
 }
 
@@ -5502,7 +5652,9 @@ function Get-ProjectDirs {
     }
     $found
 }
+Add-StartupMark 'setup and single-instance check'
 $dirs = @(Get-ProjectDirs)
+Add-StartupMark ('find project folders (' + $dirs.Count + ')')
 
 function New-Row($d, [bool]$Scan, [bool]$Git, $Facts) {
     $la = $null; $gi = $null
@@ -5561,10 +5713,12 @@ if ($script:CostOn -and $List) {
     Save-CostLedger $script:CostLedger
 }
 $facts = Get-ProjectFacts $dirs $true $needGit
+Add-StartupMark ('git state and last activity (' + $dirs.Count + ' projects)')
 $rows = @($dirs | ForEach-Object { New-Row $_ $true $needGit $facts } | Sort-Object LastActiveDt -Descending)
 if ($Filter) { $rows = @($rows | Where-Object { $_.Name -like "*$Filter*" -or $_.Path -like "*$Filter*" }) }
 if ($Project.Count -gt 0) { $rows = @($rows | Where-Object { $Project -contains $_.Name -or $Project -contains $_.Path }) }
 if ($Top -gt 0 -and -not $All) { $rows = @($rows | Select-Object -First $Top) }
+$rootGiven = $PSBoundParameters.ContainsKey('Root')
 $rescanAllowed = -not $Filter -and $Top -le 0 -and $Project.Count -eq 0   # Refresh may add/remove folders only when the list was not narrowed by switches
 $rows = [System.Collections.ArrayList]@($rows)   # a growing list: Refresh adds new project folders and drops vanished ones
 
@@ -5596,6 +5750,7 @@ $script:RemoteFn = @{
     Open = { param($u) if ([string]$u -match '^https://') { Start-Process ([string]$u) } }
 }
 $script:CleanupFn = @{
+    SaveDays = { param($d) $cfg.cleanupDays = [int]$d; Set-ConfigValue 'cleanupDays' ([int]$d) }
     Candidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }
     Args = { param($r, $o) New-CleanupArgs $r $o }
     StartAnalysis = { param($items, $n) Start-CleanupAnalysis $items ([int]$n) }
@@ -5695,21 +5850,21 @@ if ($All) {
     $onArrange = { param($style, $ignoreSaved) Invoke-ArrangeOpen ([string]$style) ([bool]$ignoreSaved) }
     $onGitOp = { param($op, $row, $form, $preset) try { Invoke-PickerGitOp ([string]$op) $row $form ([string]$preset) } catch { Write-AppLog "git $op crashed: $_ $($_.ScriptStackTrace)"; throw } }
     $onCascade = { param($self) Invoke-CascadeFront ([int64]$self) }
-    $actions = @{ RemoteAudit = { param($owner, $pick) Show-RemoteAuditDialog $owner $pick $script:RemoteFn }; Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; HistoryAsk = (-not $state.historyAsked -and -not $DryRun); HistoryNeeded = { $h = Get-ClaudeDataHealth; ($null -eq $h.Retention -or $h.Retention -lt 90) }; HistoryDone = { param($answer) $state.historyAsked = ((Get-Date).ToString('o') + ' ' + [string]$answer); Save-State }; SetRetention = { Set-ClaudeRetention 90 }; SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p }; [bool]$p.Count } }
+    $actions = @{ CanRescan = ($rescanAllowed -and -not $rootGiven); RestoreStart = { param($z, $d, $t, $n) Start-RestoreJob ([string]$z) ([string]$d) ([string]$t) ([long]$n) }; Reloaded = { $state.select = @(); $script:presets = @(); if (Test-Path -LiteralPath $presetFile) { try { foreach ($x in (Get-Content -LiteralPath $presetFile -Raw | ConvertFrom-Json)) { if ($x) { $script:presets += $x } } } catch { } } }; GetLast = { @($state.last) }; StartupShown = { Add-StartupMark 'build window'; Write-StartupLog }; RemoteAudit = { param($owner, $pick) Show-RemoteAuditDialog $owner $pick $script:RemoteFn }; Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; HistoryAsk = (-not $state.historyAsked -and -not $DryRun); HistoryNeeded = { $h = Get-ClaudeDataHealth; ($null -eq $h.Retention -or $h.Retention -lt 90) }; HistoryDone = { param($answer) $state.historyAsked = ((Get-Date).ToString('o') + ' ' + [string]$answer); Save-State }; SetRetention = { Set-ClaudeRetention 90 }; SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p; if (-not $rootGiven) { $script:Roots = @($p) } }; [bool]$p.Count } }
     $onIde = { param($paths) Invoke-OpenIde ([string[]]$paths) }
     # Refresh support: rescan the project folders (new/removed projects), then start Get-ProjectFacts for every project in a background
     # runspace and apply the finished result to the rows in place.
     $onFactsStart = {
         $script:RefreshDirs = @(Get-ProjectDirs)
-        $fns = 'ConvertTo-RemoteWebUrl', 'Get-GitInfo', 'Get-LastActive', 'Get-ProjectFacts', 'Read-TranscriptUsage', 'Get-ProjectCostScan'
+        $fns = 'ConvertTo-RemoteWebUrl', 'Get-GitInfo', 'Get-LastActive', 'Get-ProjectFacts', 'Read-TranscriptUsage', 'Get-ProjectCostScan', 'Get-ArchiveZips'
         $defs = ($fns | ForEach-Object { "function $_ {`n" + (Get-Item "function:$_").ScriptBlock.ToString() + "`n}" }) -join "`n"
         $known = @{}; if ($script:CostOn) { foreach ($e in $script:CostLedger.files.GetEnumerator()) { $known[$e.Key] = [string]$e.Value.sig } }
-        $body = 'param($paths, $noise, $maxFiles, $maxDepth, $git, $costOn, $known, $home2)' + "`n" + '$NoiseDirs = $noise; $MaxScanFiles = $maxFiles; $MaxScanDepth = $maxDepth' + "`n" + $defs + "`n" +
+        $body = 'param($paths, $noise, $maxFiles, $maxDepth, $git, $costOn, $known, $home2, $arcFolders)' + "`n" + '$NoiseDirs = $noise; $MaxScanFiles = $maxFiles; $MaxScanDepth = $maxDepth' + "`n" + $defs + "`n" +
             '$d = @($paths | ForEach-Object { [pscustomobject]@{ FullName = $_ } }); $facts = Get-ProjectFacts $d $true $git' + "`n" +
             '$cost = @{}; if ($costOn) { foreach ($p in $paths) { $enc = $p -replace ''[^A-Za-z0-9]'', ''-''; $dir = Join-Path $home2 (''.claude\projects\'' + $enc); if (Test-Path -LiteralPath $dir) { try { $cost[$enc] = Get-ProjectCostScan $dir $known } catch { } } } }' + "`n" +
-            '@{ Facts = $facts; Cost = $cost }'
+            '$arch = @(); try { $arch = @(Get-ArchiveZips $arcFolders) } catch { }' + "`n" + '@{ Facts = $facts; Cost = $cost; Archives = $arch }'
         $ps = [powershell]::Create()
-        [void]$ps.AddScript($body).AddArgument([string[]]@($script:RefreshDirs | ForEach-Object { $_.FullName })).AddArgument($NoiseDirs).AddArgument($MaxScanFiles).AddArgument($MaxScanDepth).AddArgument([bool]$needGit).AddArgument([bool]$script:CostOn).AddArgument($known).AddArgument([string]$env:USERPROFILE)
+        [void]$ps.AddScript($body).AddArgument([string[]]@($script:RefreshDirs | ForEach-Object { $_.FullName })).AddArgument($NoiseDirs).AddArgument($MaxScanFiles).AddArgument($MaxScanDepth).AddArgument([bool]$needGit).AddArgument([bool]$script:CostOn).AddArgument($known).AddArgument([string]$env:USERPROFILE).AddArgument([string[]]@(@($Roots) + @($ExtraProjects | ForEach-Object { Split-Path -Parent ([string]$_) }) + @([string]$cfg.archiveFolder) | Where-Object { $_ } | Select-Object -Unique))
         @{ PS = $ps; Handle = $ps.BeginInvoke() }
     }
     $onFactsDone = {
@@ -5752,7 +5907,16 @@ if ($All) {
             $r.HasPreset = [bool](Get-Preset $r.Name)
         }
         foreach ($r in $rows) { Set-RowCost $r }
-        @{ Added = $added; Removed = $removed; Skipped = (-not $rescanAllowed) }
+        # Zips this app made whose folder is gone (archives of folders that exist again are left out). They are display-only rows kept apart from $rows.
+        $arch = @()
+        foreach ($a in @($res0.Archives)) {
+            if (-not $a -or -not $a.Zip) { continue }
+            if ($a.Original -and (Test-Path -LiteralPath ([string]$a.Original))) { continue }
+            if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent ([string]$a.Zip)) ([string]$a.Top))) { continue }
+            $dt = [datetime]$a.Date
+            $arch += [pscustomobject]@{ Name = "$($a.Top) (archived)"; Path = [string]$a.Zip; LastActiveDt = $dt; Relative = (Format-Relative $dt); LastActive = $dt.ToString('yyyy-MM-dd HH:mm'); IsGit = $false; RemoteUrl = $null; Branch = ''; Dirty = $null; OriginHead = ''; HasUpstream = $false; Ahead = $null; BranchHint = ''; HasHistory = $false; HasPreset = $false; CostUsd = $null; CostText = ''; CostTip = ''; Archived = $true; Archive = $a }
+        }
+        @{ Added = $added; Removed = $removed; Skipped = (-not $rescanAllowed); Archived = $arch }
     }
     $update = @{
         Current = $AppVersion
@@ -5765,6 +5929,7 @@ if ($All) {
         Changelog = { Open-Changelog }
     }
     Initialize-Theme ([string]$cfg.theme) ([int]$cfg.zoom)
+    Add-StartupMark 'theme compile'
     # Select once whatever New project asked for, then forget it (so a later restart doesn't select it again).
     $preselect = @($state.select)
     if ($preselect.Count) { $state.select = @(); if (-not $DryRun) { Save-State } }
