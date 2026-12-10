@@ -9,7 +9,7 @@
       3. bumps $AppVersion (matched by pattern, not line number) and renames "## Unreleased" to "## <version> - <date>"
       4. commits, pushes, opens a pull request, waits until GitHub says it is MERGEABLE, merges it
       5. checks the merged main carries the new version, then tags v<version> and publishes a normal GitHub release
-         (notes = the changelog section + tools\release-install.md)
+         (notes = the changelog section + tools\release-install.md; the release also carries <repo>-<version>.zip and its .sha256, which the in-app update verifies)
     -DryRun does steps 1-3 on the files and then restores them, and prints what steps 4-5 would do.
 
 .PARAMETER Version
@@ -75,5 +75,12 @@ $now = [regex]::Match([IO.File]::ReadAllText($script), "(?m)^\`$AppVersion = '(\
 if ($now -ne $Version) { throw "main reports version $now, not ${Version}: nothing was tagged or published." }
 Step "Tagging v$Version and publishing the release"
 Invoke-Git tag "v$Version"; Invoke-Git push -q origin "v$Version"
-& gh release create "v$Version" --title "v$Version" --notes-file $notes
+# Attach the release as a zip with its SHA-256: the in-app update downloads these and refuses a zip that does not match the hash.
+$leaf = Split-Path -Leaf $repo; $assetZip = Join-Path ([IO.Path]::GetTempPath()) "$leaf-$Version.zip"
+if (Test-Path -LiteralPath $assetZip) { Remove-Item -LiteralPath $assetZip -Force }
+Invoke-Git archive --format=zip --prefix="$leaf-$Version/" -o $assetZip "v$Version"
+$hash = (Get-FileHash -LiteralPath $assetZip -Algorithm SHA256).Hash.ToLowerInvariant()
+$shaFile = $assetZip + '.sha256'; [IO.File]::WriteAllText($shaFile, "$hash  $(Split-Path -Leaf $assetZip)`n", $utf8)
+& gh release create "v$Version" --title "v$Version" --notes-file $notes $assetZip $shaFile
+if ($LASTEXITCODE -ne 0) { throw "Publishing the release failed (the tag v$Version exists; fix and run: gh release create v$Version ...)." }
 Write-Host "Released v$Version." -ForegroundColor Green
