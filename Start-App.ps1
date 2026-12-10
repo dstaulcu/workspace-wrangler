@@ -1420,6 +1420,7 @@ function Show-RemoteAuditDialog($OwnerForm, $Rows, [hashtable]$Fn) {
     $bClose = & $mk 'Close' 906 82 'Bottom,Right'
     $bClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $dlg.CancelButton = $bClose
     $dlg.Controls.AddRange(@($intro, $lv, $sum, $det, $bAgain, $bRepo, $bItem, $bClose))
+    Set-AccessibleNames $dlg 'Remote audit results'
 
     $localText = { param($r) $p = @(); if ($r.Dirty -eq $true) { $p += 'uncommitted' }; if ($r.Ahead -gt 0) { $p += "$($r.Ahead) unpushed" }; $p -join ', ' }
 
@@ -1553,6 +1554,7 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
     $bClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $dlg.CancelButton = $bClose
     $st = New-Object System.Windows.Forms.Label; $st.AutoSize = $false; $st.AutoEllipsis = $true; $st.UseMnemonic = $false; $st.Location = New-Object System.Drawing.Point(12, 590); $st.Size = New-Object System.Drawing.Size(976, 22); $st.Anchor = 'Bottom,Left,Right'
     $dlg.Controls.AddRange(@($lDays, $num, $lDays2, $chkAny, $bIdle, $chkSafe, $btnAgain, $intro, $lv, $detail, $sum, $bFolder, $bCmd, $bIn, $bFetch, $bArc, $bArcDel, $bDel, $bClose, $st))
+    Set-AccessibleNames $dlg 'Project list'
     $tip = New-ThemedToolTip
     $tip.SetToolTip($num, 'Only projects whose last commit, file change or Claude Code session is at least this many days old are listed (config: cleanupDays).')
     $tip.SetToolTip($chkAny, 'List every project whatever its age (saved as cleanupDays 0 in config.json). Handy for archiving: a zip keeps everything, so age does not matter. Projects that are open, dirty, ahead of their remote or without one are still not offered here; the Disk usage audit lists them all.')
@@ -3661,6 +3663,22 @@ public class WoDarkRenderer : ToolStripProfessionalRenderer {
 }
 
 # A new Form registered with the theme (title bar and controls follow light/dark). Use instead of New-Object ...Form.
+# Gives the controls of a window names a screen reader can announce (buttons and check boxes by their text; lists, boxes and edit fields by the
+# label next to them or by the window title). Call it once after the controls are added. Never changes how anything looks or behaves.
+function Set-AccessibleNames($Container, [string]$Fallback = '') {
+    try {
+        $lastLabel = ''
+        foreach ($c in @($Container.Controls)) {
+            if ($c -is [System.Windows.Forms.Label]) { if ($c.Text -and $c.Text.Length -lt 60) { $lastLabel = ([string]$c.Text).Trim().TrimEnd(':') }; continue }
+            if ($c.AccessibleName) { continue }
+            if ($c -is [System.Windows.Forms.Button] -or $c -is [System.Windows.Forms.CheckBox]) { $c.AccessibleName = ([string]$c.Text) -replace '\.\.\.$', '' -replace '&', '' }
+            elseif ($c -is [System.Windows.Forms.ListView] -or $c -is [System.Windows.Forms.TextBox] -or $c -is [System.Windows.Forms.ComboBox] -or $c -is [System.Windows.Forms.NumericUpDown]) {
+                $n = $(if ($lastLabel) { $lastLabel } else { $Fallback }); if ($n) { $c.AccessibleName = $n }
+            }
+        }
+    } catch { }
+}
+
 function New-ThemedForm {
     $f = New-Object System.Windows.Forms.Form
     if ('WoTheme' -as [type]) { [void][WoTheme]::Track($f) }
@@ -3944,7 +3962,10 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $btnClearFilter.TabStop = $false   # always enabled so the x stays readable; with an empty filter it does nothing
     $stateBox = New-Object System.Windows.Forms.ComboBox
     $stateBox.DropDownStyle = 'DropDownList'; $stateBox.Location = New-Object System.Drawing.Point(308, 12); $stateBox.Width = 124
-    [void]$stateBox.Items.AddRange(@('All projects', 'Dirty (uncommitted)', 'Clean', 'Open in terminal', 'Not open', 'Not a git repo', 'Cleanup candidates', 'Archived (zip)', 'Not archived')); $stateBox.SelectedIndex = 0
+    # The state dropdown: each entry has a key, and the list logic switches on the key (never on a position), so entries can be added or moved freely.
+    $ctx.FilterKeys = New-Object System.Collections.ArrayList
+    foreach ($fe in @(@('all', 'All projects'), @('dirty', 'Dirty (uncommitted)'), @('clean', 'Clean'), @('open', 'Open in terminal'), @('notopen', 'Not open'), @('notgit', 'Not a git repo'), @('cleanup', 'Cleanup candidates'), @('archived', 'Archived (zip)'), @('notarchived', 'Not archived'))) { [void]$stateBox.Items.Add($fe[1]); [void]$ctx.FilterKeys.Add($fe[0]) }
+    $stateBox.SelectedIndex = 0
     $hint = New-Object System.Windows.Forms.Label
     $hint.Text = 'Click or Ctrl/Shift-click projects, then Launch or right-click.'
     $hint.Location = New-Object System.Drawing.Point(546, 16); $hint.AutoSize = $true
@@ -3979,7 +4000,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         if ($ctx.Running.Contains($name) -or $v.Time -gt $ctx.RunningAt) { if ($st -eq 'started') { return '' } else { return $st } }
         switch ($st) { 'working' { 'cutoff' } 'waiting' { 'cutoff' } 'done' { 'closed' } 'started' { 'closed' } default { '' } }
     }.GetNewClosure()
-    if ($ctx.StatusOn) { $ctx.StatusCol = $lv.Columns.Count; [void]$lv.Columns.Add('Status', 100); [void]$stateBox.Items.AddRange(@('Needs you (Claude)', 'Ended mid-turn (Claude)')) }
+    if ($ctx.StatusOn) { $ctx.StatusCol = $lv.Columns.Count; [void]$lv.Columns.Add('Status', 100); foreach ($fe in @(@('waiting', 'Needs you (Claude)'), @('cutoff', 'Ended mid-turn (Claude)'))) { [void]$stateBox.Items.Add($fe[1]); [void]$ctx.FilterKeys.Add($fe[0]) } }
 
     # ListView column headers have no built-in tooltips, so hit-test the mouse against the header strip.
     $colHelp = @(
@@ -4167,6 +4188,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $form.AcceptButton = $btnGo; $form.CancelButton = $btnClose
     $form.Controls.AddRange(@($lbl, $filterBox, $btnClearFilter, $stateBox, $btnNew, $hint, $updLink, $lv, $status, $help, $btnSettings, $btnIde, $btnGit, $btnArrange, $btnRefresh, $btnSwitch, $btnGo, $btnClose))
+    $filterBox.AccessibleName = 'Filter projects'; $stateBox.AccessibleName = 'Show projects'; $lv.AccessibleName = 'Project list'; Set-AccessibleNames $form
 
     $ctrlTip = New-ThemedToolTip
     $ctrlTip.InitialDelay = 400; $ctrlTip.AutoPopDelay = 12000
@@ -4231,9 +4253,9 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $shown = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
         $lv.BeginUpdate(); $lv.Items.Clear()
         $f = $filterBox.Text.Trim()
-        $sf = $stateBox.SelectedIndex
+        $sf = $(if ($stateBox.SelectedIndex -ge 0) { [string]$ctx.FilterKeys[$stateBox.SelectedIndex] } else { 'all' })
         $list = @($Rows)
-        if ($sf -eq 7) { $list = @($ctx.Archived) } elseif ($sf -eq 0 -and $ctx.Archived.Count) { $list = @($list) + @($ctx.Archived) }
+        if ($sf -eq 'archived') { $list = @($ctx.Archived) } elseif ($sf -eq 'all' -and $ctx.Archived.Count) { $list = @($list) + @($ctx.Archived) }
         $stOf = { param($r) & $ctx.StOf ([string]$r.Path) ([string]$r.Name) }
         if ($ctx.StatusOn -and $ctx.SortCol -eq $ctx.StatusCol) {
             $list = @($list | Sort-Object -Property { switch (& $stOf $_) { 'waiting' { 6 } 'cutoff' { 5 } 'done' { 4 } 'working' { 3 } 'closed' { 2 } 'exited' { 1 } default { 0 } } } -Descending:([bool]$ctx.SortDesc))
@@ -4256,7 +4278,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
             if ($f -and $r.Name.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and $r.Path.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and ([string]$r.Branch).IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
             $isOpen = $ctx.Running.Contains($r.Name)
             $stNow = ''; if ($ctx.StatusOn) { $stNow = & $stOf $r }
-            $keep = switch ($sf) { 7 { $true } 1 { $r.Dirty -eq $true } 2 { $r.Dirty -eq $false } 3 { $isOpen } 4 { -not $isOpen } 5 { -not $r.IsGit } 6 { & $Actions.IsCandidate $r $ctx.CleanupDays @($ctx.Running) } 9 { $stNow -eq 'waiting' } 10 { $stNow -eq 'cutoff' } default { $true } }
+            $keep = switch ($sf) { 'dirty' { $r.Dirty -eq $true } 'clean' { $r.Dirty -eq $false } 'open' { $isOpen } 'notopen' { -not $isOpen } 'notgit' { -not $r.IsGit } 'cleanup' { & $Actions.IsCandidate $r $ctx.CleanupDays @($ctx.Running) } 'waiting' { $stNow -eq 'waiting' } 'cutoff' { $stNow -eq 'cutoff' } default { $true } }
             if (-not $keep) { continue }
             $it = New-Object System.Windows.Forms.ListViewItem($r.Name)
             $open = ''

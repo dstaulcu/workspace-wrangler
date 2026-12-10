@@ -103,6 +103,16 @@ try {
     Assert ($rows[0].LastActiveDt -ge $rows[1].LastActiveDt) 'rows are newest first'
     $back = Join-Path $work 'gone\alpha'; New-Item -ItemType Directory $back -Force | Out-Null
     Assert (@(ConvertTo-ArchivedRows @((& $mkA 'alpha' 'alpha-20261201-1000.zip' 5))).Count -eq 0) 'an archive whose folder exists again is not listed'
+    Section 'accessibility names'
+    Add-Type -AssemblyName System.Windows.Forms
+    Import-Functions 'Set-AccessibleNames'
+    $frm = New-Object System.Windows.Forms.Form
+    $lab = New-Object System.Windows.Forms.Label; $lab.Text = 'Filter:'
+    $tb = New-Object System.Windows.Forms.TextBox; $btn = New-Object System.Windows.Forms.Button; $btn.Text = 'Launch...'
+    $ck = New-Object System.Windows.Forms.CheckBox; $ck.Text = 'Any age'; $lvx = New-Object System.Windows.Forms.ListView
+    $frm.Controls.AddRange(@($lab, $tb, $btn, $ck, $lvx)); Set-AccessibleNames $frm 'Things'
+    Assert ($tb.AccessibleName -eq 'Filter' -and $btn.AccessibleName -eq 'Launch' -and $ck.AccessibleName -eq 'Any age') 'buttons, check boxes and edit fields get names' "$($tb.AccessibleName)/$($btn.AccessibleName)/$($ck.AccessibleName)"
+    $frm.Dispose()
     Section 'command line on a demo workspace'
     $demo = Join-Path $work 'demo'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tools\New-DemoWorkspace.ps1') -Path $demo | Out-Null
