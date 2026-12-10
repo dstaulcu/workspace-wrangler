@@ -4,6 +4,12 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## Unreleased
+
+### Added
+- **A "Not archived" filter.** The state dropdown has a new entry that hides archived (zip) rows and shows only real projects.
+- **Remove archives you no longer need.** Right-click one or more archived (zip) rows and choose **Remove archive...**: the zip files are moved to the Recycle Bin after a confirmation that warns when a zip is the only copy of a project.
+
 ## 1.21.0 - 2026-12-10
 
 ### Added
