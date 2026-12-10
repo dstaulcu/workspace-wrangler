@@ -26,7 +26,7 @@ function Get-RunningNames {
 # Select the project's harness tab (else its shell tab) and raise the window. Returns $true if found.
 function Initialize-WinApi {
     if ('WoWin' -as [type]) { return }
-    Add-Type @'
+    Add-CachedType @'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
 public static class WoWin {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -282,7 +282,7 @@ function ConvertTo-HotkeySpec([string]$Text) {
 
 function Initialize-HotkeyType {
     if ('WoHotkey' -as [type]) { return }
-    Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
+    Add-CachedType -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;

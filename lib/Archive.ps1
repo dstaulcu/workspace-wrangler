@@ -5,7 +5,7 @@
 # (a ".git" below the top folder outside node_modules, whose own commits would not be checked) and a size per top-level entry.
 function Initialize-DiskType {
     if ('WoDisk' -as [type]) { return }
-    Add-Type -TypeDefinition @'
+    Add-CachedType -TypeDefinition @'
 using System; using System.Collections.Generic; using System.IO;
 public static class WoDisk {
   public class Info {
@@ -67,7 +67,7 @@ function Format-Bytes([double]$b) {
 function Initialize-ZipType {
     if ('WoZip' -as [type]) { return }
     Add-Type -AssemblyName System.IO.Compression
-    Add-Type -ReferencedAssemblies 'System.IO.Compression' -TypeDefinition @'
+    Add-CachedType -ReferencedAssemblies 'System.IO.Compression' -TypeDefinition @'
 using System; using System.Collections.Generic; using System.IO; using System.IO.Compression; using System.Text; using System.Threading;
 public class WoZip {
   public string Src, Dst, Note, Error;

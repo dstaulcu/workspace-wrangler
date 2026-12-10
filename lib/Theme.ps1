@@ -10,7 +10,7 @@ function Initialize-Theme([string]$Mode, [int]$Zoom = 100) {
     if ('WoTheme' -as [type]) { return }
     try {
         Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
-        Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+        Add-CachedType -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;

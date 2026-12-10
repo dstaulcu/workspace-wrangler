@@ -1275,7 +1275,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $spec = ConvertTo-HotkeySpec ([string]$cfg.hotkey)
     if ($spec) {
         try {
-            Initialize-HotkeyType; Add-StartupMark 'hotkey compile'
+            Add-StartupMark 'picker setup'; Initialize-HotkeyType; Add-StartupMark 'hotkey compile'
             $hk = New-Object WoHotkey
             if ($hk.Register($spec.Mods, $spec.Vk)) {
                 # Pressing it cascades every open workspace, then brings the Wrangler itself up on top of them.

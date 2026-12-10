@@ -63,7 +63,7 @@ try {
     Assert ((& git -C $g symbolic-ref --short HEAD) -eq 'main') 'HEAD is main although init.defaultBranch=master'
 
     Section 'archives: discover, restore, remove'
-    Import-Functions 'Initialize-ZipType', 'Start-ArchiveJob', 'Start-RestoreJob', 'Get-ArchiveZips', 'Remove-ArchiveZip', 'Get-ArchiveRestoreCommand', 'Write-AppLog'
+    Import-Functions 'Add-CachedType', 'Initialize-ZipType', 'Start-ArchiveJob', 'Start-RestoreJob', 'Get-ArchiveZips', 'Remove-ArchiveZip', 'Get-ArchiveRestoreCommand', 'Write-AppLog'
     $ConfigDir = Join-Path $work 'settings'; $AppVersion = 'test'
     $proj = Join-Path $work 'my proj'; New-Item -ItemType Directory "$proj\src\deep", "$proj\empty" | Out-Null
     'a' | Set-Content "$proj\a.txt"; ('b' * 3000) | Set-Content "$proj\src\deep\b.txt"; 'c' | Set-Content "$proj\src\c.txt"
@@ -172,6 +172,28 @@ try {
     $env:USERPROFILE = $fakeHome
     try { $ix = Get-ClaudeRefIndex @() } finally { $env:USERPROFILE = $oldProfile }
     Assert (@($ix.Unreadable) -contains '~\.claude\plugins\known_marketplaces.json') 'a marketplace file that cannot be parsed is listed as unreadable' ($ix.Unreadable -join ',')
+    Section 'compiled-type cache and its fallback'
+    Import-Functions 'Add-CachedType', 'Write-AppLog'
+    $AppVersion = 'test'
+    $ConfigDir = Join-Path $work 'cc1'; New-Item -ItemType Directory $ConfigDir | Out-Null; $cfg = @{ compileCache = $true }; $script:CompileCacheOff = $false
+    Add-CachedType -TypeDefinition 'public static class WoTestA { public static int Two() { return 2; } }'
+    Assert (([type]'WoTestA')::Two() -eq 2 -and @(Get-ChildItem (Join-Path $ConfigDir 'cache') -Filter 'types-*.dll').Count -eq 1) 'first use compiles, saves a DLL and the type works'
+    Assert (@(Get-ChildItem (Join-Path $ConfigDir 'cache') -Filter 'build-*').Count -eq 0) 'no build leftovers'
+    $dllFile = (Get-ChildItem (Join-Path $ConfigDir 'cache') -Filter 'types-*.dll')[0].FullName
+    $child = & powershell.exe -NoProfile -Command "Add-Type -Path '$dllFile'; [WoTestA]::Two()"
+    Assert ($child -eq '2') 'a fresh process loads the saved DLL and gets the type'
+    $ConfigDir = Join-Path $work 'cc2'; New-Item -ItemType Directory $ConfigDir | Out-Null; 'x' | Set-Content (Join-Path $ConfigDir 'cache')   # "cache" is a file: the folder cannot be made
+    $script:CompileCacheOff = $false
+    Add-CachedType -TypeDefinition 'public static class WoTestB { public static int Three() { return 3; } }'
+    Assert (([type]'WoTestB')::Three() -eq 3) 'when the cache cannot be written the type is compiled in memory'
+    Assert ($script:CompileCacheOff) 'and the cache is switched off for the rest of the run'
+    $ConfigDir = Join-Path $work 'cc3'; New-Item -ItemType Directory "$ConfigDir\cache" | Out-Null; @('test', 'blocked') | Set-Content "$ConfigDir\cache\unusable.txt"
+    $script:CompileCacheOff = $false
+    Add-CachedType -TypeDefinition 'public static class WoTestC { public static int Four() { return 4; } }'
+    Assert (([type]'WoTestC')::Four() -eq 4 -and @(Get-ChildItem "$ConfigDir\cache" -Filter 'types-*.dll').Count -eq 0) 'an unusable.txt marker for this version skips the cache'
+    $ConfigDir = Join-Path $work 'cc4'; New-Item -ItemType Directory $ConfigDir | Out-Null; $cfg = @{ compileCache = $false }; $script:CompileCacheOff = $false
+    Add-CachedType -TypeDefinition 'public static class WoTestD { public static int Five() { return 5; } }'
+    Assert (([type]'WoTestD')::Five() -eq 5 -and -not (Test-Path (Join-Path $ConfigDir 'cache'))) 'compileCache=false writes nothing'
     Section 'command line on a demo workspace'
     $demo = Join-Path $work 'demo'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tools\New-DemoWorkspace.ps1') -Path $demo | Out-Null
