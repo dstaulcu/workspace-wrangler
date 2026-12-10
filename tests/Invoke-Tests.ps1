@@ -1,0 +1,111 @@
+<#
+.SYNOPSIS
+    Smoke and safety tests for Workspace Wrangler. Run with Windows PowerShell 5.1:
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Invoke-Tests.ps1
+.DESCRIPTION
+    Everything runs in a temp folder with its own settings (WORKSPACE_APP_CONFIG); no real project, setting or window is touched.
+    Functions are loaded from Start-App.ps1 by parsing it (the script itself is a program, so it is never dot-sourced).
+    Exit code 0 = all passed.
+#>
+param([string]$Script = (Join-Path $PSScriptRoot '..\Start-App.ps1'))
+$ErrorActionPreference = 'Stop'
+$Script = (Resolve-Path -LiteralPath $Script).ProviderPath
+$repo = Split-Path -Parent $Script
+$script:pass = 0; $script:fail = 0
+function Assert([bool]$Cond, [string]$Name, [string]$Detail = '') {
+    if ($Cond) { $script:pass++; "  ok    $Name" } else { $script:fail++; "  FAIL  $Name  $Detail" }
+}
+function Section([string]$t) { ''; "== $t" }
+$work = Join-Path ([IO.Path]::GetTempPath()) ('wrangler-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $work | Out-Null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
+function Import-Functions([string[]]$Names) {
+    foreach ($d in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Names -contains $n.Name }, $true)) {
+        . ([scriptblock]::Create($d.Extent.Text.Replace('function ' + $d.Name, 'function global:' + $d.Name)))
+    }
+}
+try {
+    Section 'parse'
+    foreach ($f in Get-ChildItem -LiteralPath $repo -Filter *.ps1 -Recurse | Where-Object { $_.FullName -notmatch '\\(\.git|node_modules)\\' }) {
+        $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$e)
+        Assert (-not $e) ("parses: " + $f.FullName.Substring($repo.Length + 1)) (($e | Select-Object -First 1 | ForEach-Object { $_.Message }) -join '')
+    }
+    $cfgFile = Join-Path $repo 'config.schema.json'; Assert ([bool](Get-Content -LiteralPath $cfgFile -Raw | ConvertFrom-Json)) 'config.schema.json is valid JSON'
+    $ex = Get-Content -LiteralPath (Join-Path $repo 'config.example.json') -Raw | ConvertFrom-Json
+    $schemaKeys = @((Get-Content -LiteralPath $cfgFile -Raw | ConvertFrom-Json).properties.PSObject.Properties.Name)
+    $unknown = @($ex.PSObject.Properties.Name | Where-Object { $_ -ne '$schema' -and $schemaKeys -notcontains $_ })
+    Assert ($unknown.Count -eq 0) 'every key in config.example.json is in config.schema.json' ($unknown -join ',')
+    $docs = Get-Content -LiteralPath (Join-Path $repo 'docs\configuration.md') -Raw
+    $undoc = @($schemaKeys | Where-Object { $_ -ne '$schema' -and $docs -notmatch ('`' + [regex]::Escape($_) + '`') })
+    Assert ($undoc.Count -eq 0) 'every config.schema.json key is described in docs/configuration.md' ($undoc -join ',')
+
+    Section 'remote URL mapping'
+    Import-Functions 'ConvertTo-RemoteWebUrl'
+    $cases = @{
+        'https://github.com/o/r.git' = 'https://github.com/o/r'
+        'git@github.com:o/r.git' = 'https://github.com/o/r'
+        'ssh://git@gitlab.com/o/r.git' = 'https://gitlab.com/o/r'
+        'git@ssh.dev.azure.com:v3/org/proj/repo' = 'https://dev.azure.com/org/proj/_git/repo'
+    }
+    foreach ($k in $cases.Keys) { Assert ((ConvertTo-RemoteWebUrl $k) -eq $cases[$k]) "maps $k" ([string](ConvertTo-RemoteWebUrl $k)) }
+    Assert ($null -eq (ConvertTo-RemoteWebUrl 'C:\some\local\path')) 'a local path is not a web URL'
+    Assert ($null -eq (ConvertTo-RemoteWebUrl 'file:///etc/passwd')) 'a file: URL is not a web URL'
+
+    Section 'new repositories start on main (whatever git is configured with)'
+    Import-Functions 'Invoke-GitOp', 'Test-GitHasCommits'
+    $cfg = [pscustomobject]@{ defaultBranch = 'main' }; $DryRun = $false
+    $g = Join-Path $work 'gitinit'; New-Item -ItemType Directory $g | Out-Null
+    $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'init.defaultBranch'; $env:GIT_CONFIG_VALUE_0 = 'master'
+    try { $r = Invoke-GitOp 'init' $g $null } finally { Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue }
+    Assert ($r.Ok) 'git init succeeds' $r.Message
+    Assert ((& git -C $g symbolic-ref --short HEAD) -eq 'main') 'HEAD is main although init.defaultBranch=master'
+
+    Section 'archives: discover, restore, remove'
+    Import-Functions 'Initialize-ZipType', 'Start-ArchiveJob', 'Start-RestoreJob', 'Get-ArchiveZips', 'Remove-ArchiveZip', 'Get-ArchiveRestoreCommand'
+    $proj = Join-Path $work 'my proj'; New-Item -ItemType Directory "$proj\src\deep", "$proj\empty" | Out-Null
+    'a' | Set-Content "$proj\a.txt"; ('b' * 3000) | Set-Content "$proj\src\deep\b.txt"; 'c' | Set-Content "$proj\src\c.txt"
+    $zip = Join-Path $work 'my proj-20261201-1200.zip'
+    $note = "Archive made by test.`r`nOriginal folder: $proj`r`nRemote: (none)`r`nFiles: 3, size before zipping: 3 KB`r`n"
+    $j = Start-ArchiveJob $proj $zip 4000 $note; while (-not $j.Done) { Start-Sleep -Milliseconds 50 }
+    Assert (-not $j.Error -and (Test-Path $zip)) 'archive job produced a verified zip' $j.Error
+    Assert (-not (Test-Path ($zip + '.partial'))) 'no .partial left behind'
+    Compress-Archive -LiteralPath "$proj\a.txt" -DestinationPath (Join-Path $work 'plain.zip')
+    $found = @(Get-ArchiveZips @($work, 'C:\no\such\folder'))
+    Assert ($found.Count -eq 1 -and $found[0].Top -eq 'my proj' -and $found[0].Files -eq 3) 'discovery finds only the app''s own archive' "found=$($found.Count)"
+    $run = { param($z, $d, $t, $n) $r = Start-RestoreJob $z $d $t $n; while (-not $r.Done) { Start-Sleep -Milliseconds 50 }; $r }
+    $r = & $run $zip $proj 'my proj' 3; Assert ([bool]$r.Error) 'restore refuses an existing destination'
+    $dest = Join-Path $work 'restored\my proj'; New-Item -ItemType Directory (Split-Path $dest) | Out-Null
+    $r = & $run $zip $dest 'my proj' 3
+    Assert (-not $r.Error -and $r.Files -eq 3 -and (Test-Path "$dest\src\deep\b.txt") -and (Test-Path "$dest\empty")) 'restore extracts everything' $r.Error
+    Assert ((Test-Path $zip) -and -not (Test-Path "$dest\WRANGLER-ARCHIVE.txt") -and -not (Test-Path ($dest + '.restoring'))) 'zip kept, note not extracted, no .restoring left'
+    $d3 = Join-Path $work 'r3'; $r = & $run $zip $d3 'my proj' 99
+    Assert ([bool]$r.Error -and -not (Test-Path $d3) -and (Test-Path ($d3 + '.restoring'))) 'a file-count mismatch leaves .restoring and moves nothing into place'
+    $r = & $run $zip $d3 'my proj' 3; Assert ([bool]$r.Error) 'a leftover .restoring is refused'
+    Add-Type -AssemblyName System.IO.Compression
+    $evil = Join-Path $work 'evil-20261201-1300.zip'
+    $fs = [IO.File]::Create($evil); $za = New-Object IO.Compression.ZipArchive($fs, 'Create')
+    foreach ($n in 'evil/WRANGLER-ARCHIVE.txt', 'evil/ok.txt', 'evil/../../escaped.txt') { $e = $za.CreateEntry($n); $w = New-Object IO.StreamWriter($e.Open()); $w.Write('x'); $w.Dispose() }
+    $za.Dispose(); $fs.Dispose()
+    $r = & $run $evil (Join-Path $work 'r5') 'evil' -1
+    Assert ([bool]$r.Error -and -not (Test-Path (Join-Path $work 'escaped.txt'))) 'a ..\ entry is rejected and nothing escapes'
+    $DryRun = $false
+    $r = Remove-ArchiveZip (Join-Path $work 'plain.zip'); Assert (-not $r.Ok -and (Test-Path (Join-Path $work 'plain.zip'))) 'Remove-ArchiveZip leaves a zip that is not the app''s archive'
+    $r = Remove-ArchiveZip $zip; Assert ($r.Ok -and -not (Test-Path $zip)) 'Remove-ArchiveZip recycles the app''s archive' $r.Message
+
+    Section 'command line on a demo workspace'
+    $demo = Join-Path $work 'demo'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tools\New-DemoWorkspace.ps1') -Path $demo | Out-Null
+    $env:WORKSPACE_APP_CONFIG = Join-Path $demo 'settings'
+    try {
+        $text = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script -List | Out-String)
+        $list = @((ConvertFrom-Json $text) | ForEach-Object { $_ })   # Windows PowerShell 5.1 hands a JSON array back as one object: unroll it
+        Assert ($list.Count -eq 10) '-List returns the 10 demo projects' "got $($list.Count)"
+        Assert (@($list | Where-Object { $_.isGit }).Count -ge 8) 'git projects are detected'
+        $dry = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script -Project page-distill -DryRun 2>&1 | Out-String)
+        Assert ($dry -match 'wt' -or $dry -match 'page-distill') '-Project -DryRun prints the launch command' $dry
+    } finally { Remove-Item Env:WORKSPACE_APP_CONFIG -ErrorAction SilentlyContinue }
+} finally {
+    & cmd.exe /d /c rmdir /s /q ('"' + $work + '"') 2>$null
+}
+''; "passed: $script:pass  failed: $script:fail"
+if ($script:fail) { exit 1 }

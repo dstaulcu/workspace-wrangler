@@ -177,7 +177,7 @@ function Get-LastActive([string]$Dir) {
     # Git repos: latest commit time; falls through to file times if git is missing or no commits.
     if (Test-Path -LiteralPath (Join-Path $Dir '.git')) {
         try {
-            $ts = & git -C $Dir log -1 --format=%ct 2>$null
+            $ts = & git -c core.fsmonitor=false -C $Dir log -1 --format=%ct 2>$null
             if ($LASTEXITCODE -eq 0 -and $ts -match '^\d+$') {
                 return [DateTimeOffset]::FromUnixTimeSeconds([long]$ts).LocalDateTime
             }
@@ -467,7 +467,7 @@ function Get-GitInfo([string]$Dir) {
     $branch = ''; $dirty = $null; $url = $null; $originHead = ''; $ahead = $null; $behind = $null; $hasUp = $false
     try {
         # One call for branch + dirty state (porcelain v2: "# branch.head <name>" header, then one line per change).
-        $st = @(& git -C $Dir status --porcelain=v2 --branch 2>$null)
+        $st = @(& git -c core.fsmonitor=false -C $Dir status --porcelain=v2 --branch 2>$null)
         if ($LASTEXITCODE -eq 0) {
             $bl = $st | Where-Object { $_ -like '# branch.head *' } | Select-Object -First 1
             if ($bl) { $b = ([string]$bl).Substring(14).Trim(); if ($b -ne '(detached)') { $branch = $b } }
@@ -2092,7 +2092,7 @@ function Install-Update($Info, [string]$Dir = $PSScriptRoot, [string]$Cfg = $Con
         if (Test-Path -LiteralPath (Join-Path $Dir '.git')) {
             # Never prompt: this runs without a visible console, so a credential prompt would hang forever.
             $env:GIT_TERMINAL_PROMPT = '0'; $env:GCM_INTERACTIVE = 'never'
-            if (@(& git -C $Dir status --porcelain 2>$null).Count) { return [pscustomobject]@{ Ok = $false; Message = 'This folder is a git clone with uncommitted changes. Commit or stash them, then update again (or run: git fetch --tags; git merge --ff-only ' + $Info.Tag + ').' } }
+            if (@(& git -c core.fsmonitor=false -C $Dir status --porcelain 2>$null).Count) { return [pscustomobject]@{ Ok = $false; Message = 'This folder is a git clone with uncommitted changes. Commit or stash them, then update again (or run: git fetch --tags; git merge --ff-only ' + $Info.Tag + ').' } }
             $out = (& git -C $Dir -c credential.interactive=never fetch --tags origin 2>&1 | Out-String)
             if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Ok = $false; Message = "git fetch failed: $out" } }
             $out = (& git -C $Dir merge --ff-only $Info.Tag 2>&1 | Out-String)

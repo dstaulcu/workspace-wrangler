@@ -1,0 +1,24 @@
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Smoke and safety tests (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          git config --global user.email ci@example.invalid
+          git config --global user.name ci
+          .\tests\Invoke-Tests.ps1
+      - name: Static analysis (errors only; informational until a baseline is known)
+        continue-on-error: true
+        shell: powershell
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser -SkipPublisherCheck
+          $r = Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error
+          $r | Format-Table -AutoSize | Out-String -Width 200
+          if ($r) { exit 1 }
