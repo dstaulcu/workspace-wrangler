@@ -8,6 +8,10 @@ version when you release.
 
 Safer updates and delete checks, a quieter first view of the list, and less duplicate work at startup.
 
+### Fixed
+- **A project you archive and then delete now shows up as an archived row when the window closes,** without a manual Refresh. The Free up space / Disk usage audit windows now start the archive scan when they made zips.
+- **A folder the audit window already deleted is no longer offered for deletion again** (clicking Delete a second time only logged a harmless "skipped" line).
+
 ### Changed
 - **The list starts on "Not archived".** Archived zips are one click away (**All** or **Archived (zip)**), and the status line says how many are hidden.
 - **Updates are verified.** A release made with `tools\New-Release.ps1` carries its zip and a SHA-256; Update now refuses a download that does not match, and removes files the new version no longer ships (backed up first).
