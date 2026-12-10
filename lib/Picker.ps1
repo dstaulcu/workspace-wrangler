@@ -944,6 +944,10 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $gone = @($Rows | Where-Object { @($res.Deleted) -contains [string]$_.Path })
         foreach ($r in $gone) { [void]$ctx.Sel.Remove([string]$r.Path); [void]$ctx.Remote.Remove([string]$r.Path); $Rows.Remove($r) }
         if ($gone.Count) { & $fill; $status.Text = "Deleted $($gone.Count) local folder(s) and freed $(& $Actions.Bytes $res.Freed). Each one is on its remote; the log has the command and how to restore it." }
+        # The dialog made zips: look for them now (an archived project whose folder was then deleted becomes an archived row), without a full Refresh.
+        if (@($res.Archived).Count -and -not $ctx.ArcTask -and $Actions -and $Actions.ArchivesStart) {
+            try { $ctx.ArcTask = & $Actions.ArchivesStart; $arcTimer.Start() } catch { Write-AppLog "archive scan did not start: $_" }
+        }
     }.GetNewClosure()
     $actDelete = {
         $sel = @(& $selRows); if (-not $sel.Count) { return }

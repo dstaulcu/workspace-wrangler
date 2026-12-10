@@ -666,7 +666,7 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
     $bDel.Add_Click({
         $rs = @(& $selectedResults)
         if (-not $rs.Count) { & $setStatus 'Select the projects to delete first.'; return }
-        $ok = @($rs | Where-Object { ($_.Verdict -eq 'Safe' -or $_.Verdict -eq 'Review') -and -not $ctx.Arc.ContainsKey([string]$_.Path) })
+        $ok = @($rs | Where-Object { ($_.Verdict -eq 'Safe' -or $_.Verdict -eq 'Review') -and -not $ctx.Arc.ContainsKey([string]$_.Path) -and -not ($ctx.Del.ContainsKey([string]$_.Path) -and $ctx.Del[[string]$_.Path].Stage -eq 'done') })   # a folder this window already deleted stays listed; it is not offered again
         $bad = @($rs | Where-Object { $ok -notcontains $_ })
         if (-not $ok.Count) { & $Fn.Say $dlg 'Delete local copies' ("None of the selected projects can be deleted:`n`n" + (($bad | Select-Object -First 6 | ForEach-Object { $_.Name + ': ' + $_.Summary + $(if ($_.Archivable) { '  (can be archived first: Archive selected...)' } else { '' }) }) -join "`n")); return }
         if ($bad.Count) {
