@@ -4079,7 +4079,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     # The state dropdown: each entry has a key, and the list logic switches on the key (never on a position), so entries can be added or moved freely.
     $ctx.FilterKeys = New-Object System.Collections.ArrayList
     foreach ($fe in @(@('all', 'All projects'), @('dirty', 'Dirty (uncommitted)'), @('clean', 'Clean'), @('open', 'Open in terminal'), @('notopen', 'Not open'), @('notgit', 'Not a git repo'), @('cleanup', 'Cleanup candidates'), @('archived', 'Archived (zip)'), @('notarchived', 'Not archived'))) { [void]$stateBox.Items.Add($fe[1]); [void]$ctx.FilterKeys.Add($fe[0]) }
-    $stateBox.SelectedIndex = 0
+    $stateBox.SelectedIndex = [Math]::Max(0, $ctx.FilterKeys.IndexOf('notarchived'))   # archived zips are listed on request (Archived or All), so the first view is your real projects
     $hint = New-Object System.Windows.Forms.Label
     $hint.Text = 'Click or Ctrl/Shift-click projects, then Launch or right-click.'
     $hint.Location = New-Object System.Drawing.Point(546, 16); $hint.AutoSize = $true
@@ -4573,7 +4573,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $arcTimer.Stop(); $ctx.ArcTask = $null
         try { $ctx.Archived = @(& $Actions.ArchivesDone $t) } catch { $ctx.Archived = @() }
         $ctx.ArchivedMap = @{}; foreach ($a in $ctx.Archived) { $ctx.ArchivedMap[[string]$a.Path] = $a }
-        if ($ctx.Archived.Count) { & $fill; $status.Text = "$($status.Text) $($ctx.Archived.Count) archived project(s) listed (right-click one to Restore or Remove)." }
+        if ($ctx.Archived.Count) { & $fill; $status.Text = "$($status.Text) $($ctx.Archived.Count) archived project(s) " + $(if ([string]$ctx.FilterKeys[$stateBox.SelectedIndex] -eq 'notarchived') { 'are hidden: pick All or Archived (zip) in the list above to see, restore or remove them.' } else { 'listed (right-click one to Restore or Remove).' }) }
     }.GetNewClosure())
     $factsTimer = New-Object System.Windows.Forms.Timer
     $factsTimer.Interval = 300
