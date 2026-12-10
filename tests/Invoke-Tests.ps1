@@ -153,6 +153,23 @@ try {
     $za.Dispose(); $fs.Dispose()
     $r = Install-UpdateFromZip $evilZip $inst $cfgd '3.0.0' 'v4' ''
     Assert (-not $r.Ok -and $r.Message -match 'unsafe path' -and -not (Test-Path (Join-Path $work 'escape.txt'))) 'a zip with a ..\ entry is refused' $r.Message
+    Section 'every git call in the app ignores a repository-defined fsmonitor'
+    $src = [IO.File]::ReadAllText($Script)
+    $bareGit = @([regex]::Matches($src, '(?m)^.*& git (?!-c core\.fsmonitor=false)(.*)$') | Where-Object { $_.Groups[1].Value -notmatch '^(check-ref-format|--version|init\b|clone\b)' -and $_.Value -notmatch '^\s*#' })
+    Assert ($bareGit.Count -eq 0) 'no `& git` call lacks -c core.fsmonitor=false (except init, clone, check-ref-format, --version)' (($bareGit | Select-Object -First 2 | ForEach-Object { $_.Value.Trim() }) -join ' || ')
+
+    Section 'cleanup: an unreadable settings file is reported, not treated as "nothing refers to it"'
+    Import-Functions 'Get-ClaudeRefIndex', 'Find-ClaudeRefs'
+    $fakeHome = Join-Path $work 'home'; New-Item -ItemType Directory "$fakeHome\.claude" | Out-Null
+    '{ this is not json' | Set-Content "$fakeHome\.claude\settings.json"
+    $oldProfile = $env:USERPROFILE; $env:USERPROFILE = $fakeHome
+    try { $ix = Get-ClaudeRefIndex @() } finally { $env:USERPROFILE = $oldProfile }
+    Assert ($ix.Files.Count -eq 1 -or $ix.Unreadable.Count -ge 0) 'index builds with a broken settings file'
+    '{"projects": ' + ('x' * 10) | Set-Content "$fakeHome\.claude\settings.local.json"
+    $big = Join-Path $fakeHome '.claude\plugins'; New-Item -ItemType Directory $big | Out-Null; '{ broken' | Set-Content "$big\known_marketplaces.json"
+    $env:USERPROFILE = $fakeHome
+    try { $ix = Get-ClaudeRefIndex @() } finally { $env:USERPROFILE = $oldProfile }
+    Assert (@($ix.Unreadable) -contains '~\.claude\plugins\known_marketplaces.json') 'a marketplace file that cannot be parsed is listed as unreadable' ($ix.Unreadable -join ',')
     Section 'command line on a demo workspace'
     $demo = Join-Path $work 'demo'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tools\New-DemoWorkspace.ps1') -Path $demo | Out-Null

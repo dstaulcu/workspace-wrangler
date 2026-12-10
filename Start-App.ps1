@@ -545,10 +545,10 @@ function Get-GitInfo([string]$Dir, [switch]$NoFast) {
         $remotes = @()
         if ($fast) { $originHead = $fast.OriginHead; $remotes = @($fast.Remotes) }
         else {
-            $oh = "$(& git -C $Dir symbolic-ref --short refs/remotes/origin/HEAD 2>$null)".Trim()   # what this clone last learned origin's default branch is (a local ref, no network)
+            $oh = "$(& git -c core.fsmonitor=false -C $Dir symbolic-ref --short refs/remotes/origin/HEAD 2>$null)".Trim()   # what this clone last learned origin's default branch is (a local ref, no network)
             if ($oh -like 'origin/*') { $originHead = $oh.Substring(7) }
             # One call for every remote URL. Prefer "origin"; otherwise the first remote with a browsable URL.
-            foreach ($l in @(& git -C $Dir config --get-regexp '^remote\..+\.url$' 2>$null)) {
+            foreach ($l in @(& git -c core.fsmonitor=false -C $Dir config --get-regexp '^remote\..+\.url$' 2>$null)) {
                 if ("$l" -match '^remote\.(.+)\.url\s+(.+)$') { $remotes += [pscustomobject]@{ Name = $Matches[1]; Url = $Matches[2].Trim() } }
             }
         }
@@ -930,7 +930,7 @@ function Switch-ToProject([string]$Name, [string]$Tab = 'any') {
 # These are the only things that change a project, and only when the picker user explicitly asks
 # (a confirmation for Initialize, the create dialog for New remote). -DryRun reports instead of running.
 function Test-GitHasCommits([string]$Dir) {
-    try { & git -C $Dir rev-parse --verify --quiet HEAD 2>$null | Out-Null; return ($LASTEXITCODE -eq 0) } catch { return $false }
+    try { & git -c core.fsmonitor=false -C $Dir rev-parse --verify --quiet HEAD 2>$null | Out-Null; return ($LASTEXITCODE -eq 0) } catch { return $false }
 }
 
 # GitHub accounts the gh user can create repositories under: their own login, then their organizations.
@@ -947,7 +947,7 @@ function Get-GitHubOwners {
         if ($LASTEXITCODE -eq 0 -and $me.Trim()) { $owners += $me.Trim() }
         $orgs = @(& gh api user/orgs --paginate --jq '.[].login' 2>$null)
         if ($LASTEXITCODE -eq 0) { $owners += @($orgs | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) }
-    } catch { }
+    } catch { Write-AppLog "could not list GitHub owners: $_" }
     @($owners | Select-Object -Unique)
 }
 
@@ -977,12 +977,12 @@ function Get-GitTargets {
 
 # After a CLI created the repository: make sure 'origin' points at it, and optionally push. Returns $null or an error line.
 function Set-OriginAndPush([string]$Dir, [string]$Url, [bool]$Push) {
-    if (-not [string](& git -C $Dir remote get-url origin 2>$null)) {
-        $o = (& git -C $Dir remote add origin $Url 2>&1 | ForEach-Object { "$_" } | Out-String).Trim()
+    if (-not [string](& git -c core.fsmonitor=false -C $Dir remote get-url origin 2>$null)) {
+        $o = (& git -c core.fsmonitor=false -C $Dir remote add origin $Url 2>&1 | ForEach-Object { "$_" } | Out-String).Trim()
         if ($LASTEXITCODE -ne 0) { return "The repository was created, but adding it as origin failed: $o" }
     }
     if ($Push) {
-        $o = (& git -C $Dir push -u origin HEAD 2>&1 | ForEach-Object { "$_" } | Out-String).Trim()
+        $o = (& git -c core.fsmonitor=false -C $Dir push -u origin HEAD 2>&1 | ForEach-Object { "$_" } | Out-String).Trim()
         if ($LASTEXITCODE -ne 0) { return "The repository was created and added as origin, but the push failed: $(($o -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1))" }
     }
     $null
@@ -1029,17 +1029,17 @@ function Get-DiagnosticsText {
 function Get-RenameMainPlan([string]$Dir) {
     $p = [pscustomobject]@{ Ok = $false; Message = ''; Cur = ''; HasCommits = $false; Origin = ''; Commands = @() }
     if (-not (Test-Path -LiteralPath (Join-Path $Dir '.git'))) { $p.Message = 'This folder is not a git repository.'; return $p }
-    $p.Cur = "$(& git -C $Dir symbolic-ref --short HEAD 2>$null)".Trim()
+    $p.Cur = "$(& git -c core.fsmonitor=false -C $Dir symbolic-ref --short HEAD 2>$null)".Trim()
     if (-not $p.Cur) { $p.Message = 'HEAD is detached; check out a branch first.'; return $p }
     if ($p.Cur -eq 'main') { $p.Message = "The current branch is already 'main'."; return $p }
-    & git -C $Dir show-ref --verify --quiet refs/heads/main 2>$null
+    & git -c core.fsmonitor=false -C $Dir show-ref --verify --quiet refs/heads/main 2>$null
     if ($LASTEXITCODE -eq 0) { $p.Message = "A branch named 'main' already exists in this repository; nothing was changed."; return $p }
-    & git -C $Dir rev-parse --verify --quiet HEAD 2>$null | Out-Null
+    & git -c core.fsmonitor=false -C $Dir rev-parse --verify --quiet HEAD 2>$null | Out-Null
     $p.HasCommits = ($LASTEXITCODE -eq 0)
-    $p.Origin = "$(& git -C $Dir remote get-url origin 2>$null)".Trim()
+    $p.Origin = "$(& git -c core.fsmonitor=false -C $Dir remote get-url origin 2>$null)".Trim()
     if ($p.Origin) {
         # The host owns its default branch, so a local-only rename is safe only while origin has no branches yet.
-        $heads = @(& git -C $Dir ls-remote --heads origin 2>&1 | ForEach-Object { "$_" })
+        $heads = @(& git -c core.fsmonitor=false -C $Dir ls-remote --heads origin 2>&1 | ForEach-Object { "$_" })
         if ($LASTEXITCODE -ne 0) { $p.Message = "origin could not be reached, so I cannot tell whether it already has branches; nothing was changed. If it does, rename the branch on the host first (see below)."; $p.Message += "`n`nOn the host (GitHub: Settings > Branches > rename), then here:`n  git fetch origin --prune`n  git branch -m $($p.Cur) main`n  git branch -u origin/main main`n  git remote set-head origin -a"; return $p }
         $names = @($heads | Where-Object { $_ -match 'refs/heads/(.+)$' } | ForEach-Object { ($_ -replace '^.*refs/heads/', '').Trim() })
         if ($names.Count) {
@@ -1055,20 +1055,20 @@ function Get-RenameMainPlan([string]$Dir) {
 function Get-PushPlan([string]$Dir) {
     $p = [pscustomobject]@{ Ok = $false; Message = ''; Branch = ''; Origin = ''; Count = 0; HasUpstream = $false; Command = '' }
     if (-not (Test-Path -LiteralPath (Join-Path $Dir '.git'))) { $p.Message = 'This folder is not a git repository.'; return $p }
-    $p.Origin = "$(& git -C $Dir remote get-url origin 2>$null)".Trim()
+    $p.Origin = "$(& git -c core.fsmonitor=false -C $Dir remote get-url origin 2>$null)".Trim()
     if (-not $p.Origin) { $p.Message = "This project has no remote named 'origin'. Use Git > Create remote repository or Add existing remote URL first."; return $p }
-    $p.Branch = "$(& git -C $Dir symbolic-ref --short HEAD 2>$null)".Trim()
+    $p.Branch = "$(& git -c core.fsmonitor=false -C $Dir symbolic-ref --short HEAD 2>$null)".Trim()
     if (-not $p.Branch) { $p.Message = 'HEAD is detached; check out a branch first.'; return $p }
-    & git -C $Dir rev-parse --verify --quiet HEAD 2>$null | Out-Null
+    & git -c core.fsmonitor=false -C $Dir rev-parse --verify --quiet HEAD 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) { $p.Message = 'There is nothing to push yet: this repository has no commits.'; return $p }
-    $up = "$(& git -C $Dir rev-parse --abbrev-ref '@{u}' 2>$null)".Trim()
+    $up = "$(& git -c core.fsmonitor=false -C $Dir rev-parse --abbrev-ref '@{u}' 2>$null)".Trim()
     if ($LASTEXITCODE -eq 0 -and $up) {
         $p.HasUpstream = $true
-        $p.Count = [int]("$(& git -C $Dir rev-list --count '@{u}..HEAD' 2>$null)".Trim())
+        $p.Count = [int]("$(& git -c core.fsmonitor=false -C $Dir rev-list --count '@{u}..HEAD' 2>$null)".Trim())
         if ($p.Count -eq 0) { $p.Message = "Nothing to push: '$($p.Branch)' has no commits that $up does not already have (as far as this clone knows; it does not fetch)."; return $p }
         $p.Command = 'git push'
     } else {
-        $p.Count = [int]("$(& git -C $Dir rev-list --count HEAD 2>$null)".Trim())
+        $p.Count = [int]("$(& git -c core.fsmonitor=false -C $Dir rev-list --count HEAD 2>$null)".Trim())
         $p.Command = "git push -u origin $($p.Branch)"
     }
     $p.Ok = $true; $p
@@ -1087,12 +1087,12 @@ function Invoke-GitOp([string]$Op, [string]$Dir, $Opts) {
             $branch = ([string]$cfg.defaultBranch).Trim(); if (-not $branch) { $branch = 'main' }
             & git check-ref-format --branch $branch 2>$null | Out-Null; if ($LASTEXITCODE -ne 0) { $branch = 'main' }
             if ($DryRun) { $r.Message = $(if ($userBranch) { "Dry run: would run 'git init' in $Dir (branch $userBranch, from your git config)." } else { "Dry run: would run 'git init -b $branch' in $Dir." }); return $r }
-            if ($userBranch) { $out = (& git -C $Dir init 2>&1 | ForEach-Object { "$_" } | Out-String).Trim(); $used = $userBranch }
+            if ($userBranch) { $out = (& git -c core.fsmonitor=false -C $Dir init 2>&1 | ForEach-Object { "$_" } | Out-String).Trim(); $used = $userBranch }
             else {
-                $out = (& git -C $Dir init -b $branch 2>&1 | ForEach-Object { "$_" } | Out-String).Trim(); $used = $branch
+                $out = (& git -c core.fsmonitor=false -C $Dir init -b $branch 2>&1 | ForEach-Object { "$_" } | Out-String).Trim(); $used = $branch
                 if ($LASTEXITCODE -ne 0) {   # git older than 2.28 has no -b: plain init, then point the empty repository's HEAD at the branch
-                    $out = (& git -C $Dir init 2>&1 | ForEach-Object { "$_" } | Out-String).Trim()
-                    if ($LASTEXITCODE -eq 0) { & git -C $Dir symbolic-ref HEAD "refs/heads/$branch" 2>$null }
+                    $out = (& git -c core.fsmonitor=false -C $Dir init 2>&1 | ForEach-Object { "$_" } | Out-String).Trim()
+                    if ($LASTEXITCODE -eq 0) { & git -c core.fsmonitor=false -C $Dir symbolic-ref HEAD "refs/heads/$branch" 2>$null }
                 }
             }
             if ($LASTEXITCODE -ne 0) { $r.Message = "git init failed: $out"; return $r }
@@ -1105,7 +1105,7 @@ function Invoke-GitOp([string]$Op, [string]$Dir, $Opts) {
                 $P = $GitProviders[$prov]
                 if (-not (Get-Command $P.Cli -ErrorAction SilentlyContinue)) { $r.Message = "$($P.Label) CLI ($($P.Cli)) was not found. $($P.Install)"; return $r }
             }
-            if ($isGit -and [string](& git -C $Dir remote get-url origin 2>$null)) { $r.Message = "This project already has a remote named 'origin'."; return $r }
+            if ($isGit -and [string](& git -c core.fsmonitor=false -C $Dir remote get-url origin 2>$null)) { $r.Message = "This project already has a remote named 'origin'."; return $r }
             $vis = ([string]$Opts.Visibility).ToLowerInvariant()
             if (@('private','internal','public') -notcontains $vis) { $vis = 'private' }
             $name = [string]$Opts.Name; $owner = [string]$Opts.Owner
@@ -1188,7 +1188,7 @@ function Invoke-GitOp([string]$Op, [string]$Dir, $Opts) {
             if (-not $plan.Ok) { $r.Message = $plan.Message; return $r }
             if ($DryRun) { $r.Message = "Dry run: would run: $($plan.Command) ($($plan.Count) commit(s) to $($plan.Origin))"; return $r }
             $args2 = @('push'); if (-not $plan.HasUpstream) { $args2 = @('push', '-u', 'origin', $plan.Branch) }   # never --force, never tags
-            $out = (& git -C $Dir @args2 2>&1 | ForEach-Object { "$_" } | Out-String).Trim()
+            $out = (& git -c core.fsmonitor=false -C $Dir @args2 2>&1 | ForEach-Object { "$_" } | Out-String).Trim()
             if ($LASTEXITCODE -ne 0) {
                 $keep = @($out -split "`r?`n" | Where-Object { $_ -match '^\s*(!|error:|fatal:|remote:)' } | Select-Object -First 3)
                 if (-not $keep.Count) { $keep = @($out -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 3) }
@@ -1203,9 +1203,9 @@ function Invoke-GitOp([string]$Op, [string]$Dir, $Opts) {
             if (-not $plan.Ok) { $r.Message = $plan.Message; return $r }
             if ($DryRun) { $r.Message = "Dry run: would run: $($plan.Commands -join '; ')"; return $r }
             if ($plan.HasCommits) {
-                $out = (& git -C $Dir branch -m $plan.Cur main 2>&1 | ForEach-Object { "$_" } | Out-String).Trim()
+                $out = (& git -c core.fsmonitor=false -C $Dir branch -m $plan.Cur main 2>&1 | ForEach-Object { "$_" } | Out-String).Trim()
                 if ($LASTEXITCODE -ne 0) { $r.Message = "Could not rename the branch: $out"; return $r }
-            } else { & git -C $Dir symbolic-ref HEAD refs/heads/main 2>$null }
+            } else { & git -c core.fsmonitor=false -C $Dir symbolic-ref HEAD refs/heads/main 2>$null }
             $r.Ok = $true; $r.Message = "Renamed branch '$($plan.Cur)' to 'main'."
             if ($plan.Origin) { $r.Message += " origin has no branches yet, so nothing needs to change there; your first push ('git push -u origin main') creates main." }
         }
@@ -2063,7 +2063,7 @@ function Invoke-PickerGitOp([string]$Op, $Row, $OwnerForm, [string]$PresetOwner 
             elseif ($prov -eq 'github') { $default = [string]$cfg.gitOpsOrg; if (-not $default -and $owners.Count) { $default = $owners[0] } }
             elseif ($owners.Count) { $default = $owners[0] }
             $login = ''; if ($prov -eq 'github') { $login = Get-GitHubLogin }
-            $opts = Show-NewRemoteDialog $OwnerForm $Row.Name $isGit ($isGit -and (Test-GitHasCommits $Row.Path)) $owners $default ([string]$cfg.gitOpsVisibility) $prov $login ($(if ($isGit) { "$(& git -C $Row.Path symbolic-ref --short HEAD 2>$null)".Trim() } else { '' }))
+            $opts = Show-NewRemoteDialog $OwnerForm $Row.Name $isGit ($isGit -and (Test-GitHasCommits $Row.Path)) $owners $default ([string]$cfg.gitOpsVisibility) $prov $login ($(if ($isGit) { "$(& git -c core.fsmonitor=false -C $Row.Path symbolic-ref --short HEAD 2>$null)".Trim() } else { '' }))
             if (-not $opts) { return 'Cancelled.' }
             $hostName = ($targets | Where-Object { $_.Owner -eq $opts.Owner } | Select-Object -First 1).Host
             $opts | Add-Member -NotePropertyName Host -NotePropertyValue ([string]$hostName)
@@ -2225,9 +2225,9 @@ function Install-Update($Info, [string]$Dir = $PSScriptRoot, [string]$Cfg = $Con
             # Never prompt: this runs without a visible console, so a credential prompt would hang forever.
             $env:GIT_TERMINAL_PROMPT = '0'; $env:GCM_INTERACTIVE = 'never'
             if (@(& git -c core.fsmonitor=false -C $Dir status --porcelain 2>$null).Count) { return [pscustomobject]@{ Ok = $false; Message = 'This folder is a git clone with uncommitted changes. Commit or stash them, then update again (or run: git fetch --tags; git merge --ff-only ' + $Info.Tag + ').' } }
-            $out = (& git -C $Dir -c credential.interactive=never fetch --tags origin 2>&1 | Out-String)
+            $out = (& git -c core.fsmonitor=false -C $Dir -c credential.interactive=never fetch --tags origin 2>&1 | Out-String)
             if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Ok = $false; Message = "git fetch failed: $out" } }
-            $out = (& git -C $Dir merge --ff-only $Info.Tag 2>&1 | Out-String)
+            $out = (& git -c core.fsmonitor=false -C $Dir merge --ff-only $Info.Tag 2>&1 | Out-String)
             if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Ok = $false; Message = "Could not fast-forward to $($Info.Tag): $out" } }
             return [pscustomobject]@{ Ok = $true; Message = "Updated to $($Info.Tag) with git." }
         }
@@ -2588,7 +2588,7 @@ function Get-ClaudeLastUsed([string]$Full) {
 function Get-ClaudeRefIndex([string[]]$ProjectDirs) {
     $norm = { param($t) ([string]$t -replace '\\\\', '\') -replace '/', '\' }
     $cl = Join-Path $env:USERPROFILE '.claude'
-    $idx = @{ Marketplaces = @(); Files = @() }
+    $idx = @{ Marketplaces = @(); Files = @(); Unreadable = @() }   # Unreadable: files that exist but could not be read, so the assessment can say "not checked" instead of "nothing refers to it"
     $byMarket = @{}
     try {
         $ip = Get-Content -LiteralPath (Join-Path $cl 'plugins\installed_plugins.json') -Raw -ErrorAction Stop | ConvertFrom-Json
@@ -2596,7 +2596,7 @@ function Get-ClaudeRefIndex([string[]]$ProjectDirs) {
             $parts = $p.Name -split '@', 2
             if ($parts.Count -eq 2) { if (-not $byMarket.ContainsKey($parts[1])) { $byMarket[$parts[1]] = @() }; $byMarket[$parts[1]] += $parts[0] }
         }
-    } catch { }
+    } catch { if (Test-Path -LiteralPath (Join-Path $cl 'plugins\installed_plugins.json')) { $idx.Unreadable += '~\.claude\plugins\installed_plugins.json' } }
     try {
         $km = Get-Content -LiteralPath (Join-Path $cl 'plugins\known_marketplaces.json') -Raw -ErrorAction Stop | ConvertFrom-Json
         foreach ($m in $km.PSObject.Properties) {
@@ -2605,7 +2605,7 @@ function Get-ClaudeRefIndex([string[]]$ProjectDirs) {
             if ($m.Value.source -and $m.Value.source.path) { $paths += [string]$m.Value.source.path }
             $idx.Marketplaces += [pscustomobject]@{ Name = $m.Name; Paths = @($paths | ForEach-Object { (& $norm $_).TrimEnd('\') }); Plugins = @($byMarket[$m.Name] | Where-Object { $_ }) }
         }
-    } catch { }
+    } catch { if (Test-Path -LiteralPath (Join-Path $cl 'plugins\known_marketplaces.json')) { $idx.Unreadable += '~\.claude\plugins\known_marketplaces.json' } }
     $files = @(@{ Owner = ''; Label = '~\.claude\settings.json'; File = (Join-Path $cl 'settings.json') }, @{ Owner = ''; Label = '~\.claude\settings.local.json'; File = (Join-Path $cl 'settings.local.json') })
     foreach ($d in @($ProjectDirs)) {
         foreach ($rel in '.claude\settings.json', '.claude\settings.local.json', '.mcp.json') { $files += @{ Owner = [string]$d; Label = ((Split-Path -Leaf $d) + '\' + $rel); File = (Join-Path $d $rel) } }
@@ -2613,9 +2613,9 @@ function Get-ClaudeRefIndex([string[]]$ProjectDirs) {
     foreach ($f in $files) {
         try {
             if (-not (Test-Path -LiteralPath $f.File -PathType Leaf)) { continue }
-            if ((Get-Item -LiteralPath $f.File).Length -gt 1MB) { continue }
+            if ((Get-Item -LiteralPath $f.File).Length -gt 1MB) { $idx.Unreadable += "$($f.Label) (over 1 MB)"; continue }
             $idx.Files += [pscustomobject]@{ Owner = $f.Owner; Label = $f.Label; Text = (& $norm (Get-Content -LiteralPath $f.File -Raw -ErrorAction Stop)) }
-        } catch { }
+        } catch { $idx.Unreadable += [string]$f.Label }
     }
     $idx
 }
@@ -2818,7 +2818,10 @@ function Get-CleanupAssessment {
 
     # 3. Claude Code and other projects that refer to this folder by path.
     $refs = @(Find-ClaudeRefs $RefIndex $full)
-    if ($refs.Count) { foreach ($r in $refs) { & $add 'block' 'Referenced' $r } } else { & $add 'ok' 'Referenced' 'No Claude Code marketplace, hook or other project settings refer to this folder.' }
+    if ($refs.Count) { foreach ($r in $refs) { & $add 'block' 'Referenced' $r } }
+    $unread = @($RefIndex.Unreadable | Where-Object { $_ })
+    if ($unread.Count) { & $add 'warn' 'Referenced' ("Could not read: $($unread -join ', '). Anything in them that refers to this folder was NOT checked.") }
+    elseif (-not $refs.Count) { & $add 'ok' 'Referenced' 'No Claude Code marketplace, hook or other project settings refer to this folder.' }
 
     # 4. Recent use (Claude Code sessions count as use): a note, not a block.
     $last = $null; if ($LastActive) { try { $last = [datetime]$LastActive } catch { } }
@@ -3895,7 +3898,7 @@ function Get-ClaudeDataHealth {
             $j = Get-Content -LiteralPath $h.File -Raw | ConvertFrom-Json
             if ($j.PSObject.Properties['cleanupPeriodDays']) { $h.Retention = [int]$j.cleanupPeriodDays }
             if ($j.env) { foreach ($p in $j.env.PSObject.Properties) { $envNames[$p.Name] = [string]$p.Value } }
-        } catch { }
+        } catch { Write-AppLog "could not read Claude settings for the data health check: $_" }
     }
     foreach ($n in 'CLAUDE_CODE_ENABLE_TELEMETRY', 'OTEL_METRICS_EXPORTER', 'OTEL_LOGS_EXPORTER', 'OTEL_TRACES_EXPORTER', 'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_LOG_USER_PROMPTS') {
         if (-not $envNames.ContainsKey($n)) { $v = [Environment]::GetEnvironmentVariable($n); if ($v) { $envNames[$n] = $v } }
@@ -5681,7 +5684,7 @@ function Get-ToolProjectPaths {
         try {
             $d = $js.DeserializeObject((Get-Content -LiteralPath $cj -Raw))
             if ($d.ContainsKey('projects')) { foreach ($k in $d['projects'].Keys) { $found += [pscustomobject]@{ Path = ([string]$k -replace '/', '\'); Source = 'Claude Code' } } }
-        } catch { }
+        } catch { Write-AppLog "could not read .claude.json (project list): $_" }
     }
     foreach ($app in 'Code', 'Code - Insiders', 'VSCodium', 'Cursor', 'Windsurf') {
         $f = Join-Path $env:APPDATA "$app\User\globalStorage\storage.json"
@@ -5699,7 +5702,7 @@ function Get-ToolProjectPaths {
             foreach ($u in $uris) {
                 if ([string]$u -match '^file:///(.+)$') { $found += [pscustomobject]@{ Path = ([uri]::UnescapeDataString($Matches[1]) -replace '/', '\'); Source = $(if ($app -eq 'Code') { 'VS Code' } else { $app }) } }
             }
-        } catch { }
+        } catch { Write-AppLog "could not read Claude Code workspace storage: $_" }
     }
     $found
 }
