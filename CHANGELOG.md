@@ -4,8 +4,7 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
-## Unreleased
-
+## 2.0.0 - 2026-12-10
 Version 2.0.0 moves the settings to a folder named after the app, starts faster on big folders, and makes archived projects easier to manage.
 
 **Breaking:** settings now live in `~\.config\workspace-wrangler` (they are copied over from the old folder on first start; scripts or backups that point at `workspace_app` must be updated).

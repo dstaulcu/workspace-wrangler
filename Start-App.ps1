@@ -63,7 +63,7 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.21.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '2.0.0'   # bump on every release; the update check compares it with the latest GitHub release tag
 $script:StartClock = [System.Diagnostics.Stopwatch]::StartNew(); $script:StartMarks = New-Object System.Collections.ArrayList   # startup timing: Add-StartupMark / Write-StartupLog
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
