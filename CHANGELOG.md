@@ -6,7 +6,9 @@ version when you release.
 
 ## Unreleased
 
-Safer updates and delete checks, a quieter first view of the list, and less duplicate work at startup.
+Faster startup, safer updates and delete checks, and a list that opens on your real projects (archived zips are one click away).
+
+Updating from 2.0.0 uses the old updater; the SHA-256 check applies to updates from this version on.
 
 ### Fixed
 - **A project you archive and then delete now shows up as an archived row when the window closes,** without a manual Refresh. The Free up space / Disk usage audit windows now start the archive scan when they made zips.
@@ -20,6 +22,7 @@ Safer updates and delete checks, a quieter first view of the list, and less dupl
 - **Less duplicate work at startup** when the cost column is on.
 - **Faster startup: the app's C# helpers are compiled once.** They are saved as a DLL in a `cache` folder inside the settings folder and loaded on later starts (about 0.4 s faster here). If the machine will not load it (a policy, a read-only profile) the app compiles in memory exactly as before and writes `cache\unusable.txt` so it does not retry until the next version. `compileCache: false` in config.json turns it off; deleting the `cache` folder resets it.
 - Developers: the code is split from one 6,000-line file into lib\*.ps1 by area (behaviour unchanged); Start-App.ps1 is now the entry point.
+
 ## 2.0.0 - 2026-12-10
 Version 2.0.0 moves the settings to a folder named after the app, starts faster on big folders, and makes archived projects easier to manage.
 
