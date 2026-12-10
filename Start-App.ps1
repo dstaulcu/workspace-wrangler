@@ -81,7 +81,7 @@ $cfg = @{
     checkForUpdates = $true; updateCheckHours = 24; updateRepo = $AppRepo
     gitOpsOrg = ''; gitOpsTargets = @(); gitOpsVisibility = 'private'; defaultBranch = 'main'
     ide = 'code'; ideArgs = '-n'; git = 'git'; hotkey = 'Ctrl+Alt+W'; claudeVariants = @(); theme = 'system'; zoom = 100
-    showStatus = $true; statusNotify = $true
+    showStatus = $true; statusNotify = $true; compileCache = $true
     cleanupDays = 90; archiveIdleDays = 7; cleanupParallel = 3; quotaGB = 0; quotaFiles = 0; archiveFolder = ''   # Free up space: idle days before a project is offered for local deletion; folders deleted at once
 }
 # Settings live outside the repo so they survive updates; files from older versions are moved over once.
@@ -179,6 +179,7 @@ function Get-Preset([string]$Name) { $presets | Where-Object { $_.name -ieq $Nam
 
 # ---------------------------------------------------------------- functions (lib\)
 # The code lives in lib\*.ps1, dot-sourced here so every function is defined in this script's scope (closures and runspace setup depend on that).
+. (Join-Path $PSScriptRoot 'lib\Compile.ps1')
 . (Join-Path $PSScriptRoot 'lib\Git.ps1')
 . (Join-Path $PSScriptRoot 'lib\Cost.ps1')
 . (Join-Path $PSScriptRoot 'lib\Windows.ps1')

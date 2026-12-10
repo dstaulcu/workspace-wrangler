@@ -994,7 +994,7 @@ function Show-NewProjectDialog($OwnerForm, [string[]]$Parents) {
     $txt = New-Object System.Windows.Forms.TextBox; $txt.Location = New-Object System.Drawing.Point(110, 12); $txt.Width = 350
     # Gray placeholder text inside the box (Windows cue banner); harmless if the type can't be loaded.
     try {
-        if (-not ('WoCue' -as [type])) { Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class WoCue { [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, string l); }' }
+        if (-not ('WoCue' -as [type])) { Add-CachedType -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class WoCue { [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, string l); }' }
         $txt.Add_HandleCreated({ param($s, $e) [void][WoCue]::SendMessage($s.Handle, 0x1501, [IntPtr]1, 'noun-verb, e.g. page-distill') }.GetNewClosure())
     } catch { }
     $naming = New-Object System.Windows.Forms.Label; $naming.Location = New-Object System.Drawing.Point(110, 38); $naming.Size = New-Object System.Drawing.Size(350, 32)
