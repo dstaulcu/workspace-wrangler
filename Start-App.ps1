@@ -518,7 +518,7 @@ $r
         foreach ($j in $jobs) {
             # Keep the startup splash responsive while the scan runs (no-op without a splash).
             while ($script:Splash -and -not $j.Handle.IsCompleted) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 30 }
-            try { $out = @($j.PS.EndInvoke($j.Handle)); if ($out.Count) { $facts[$j.Path] = $out[-1] } } catch { }
+            try { $out = @($j.PS.EndInvoke($j.Handle)); if ($out.Count) { $facts[$j.Path] = $out[-1] } } catch { Write-AppLog "refresh: a project check failed: $_" }
             $j.PS.Dispose()
         }
     } finally { $pool.Close(); $pool.Dispose() }
@@ -643,7 +643,7 @@ function Save-WindowLayout {
     $f = Join-Path $ConfigDir 'layouts.json'
     $all = [ordered]@{}
     if (Test-Path -LiteralPath $f) {
-        try { foreach ($p in (Get-Content -LiteralPath $f -Raw | ConvertFrom-Json).PSObject.Properties) { $all[$p.Name] = $p.Value } } catch { }
+        try { foreach ($p in (Get-Content -LiteralPath $f -Raw | ConvertFrom-Json).PSObject.Properties) { $all[$p.Name] = $p.Value } } catch { Write-AppLog "could not read layouts.json: $_" }
     }
     $sig = Get-ScreenSignature
     $cur = [ordered]@{}
@@ -2069,7 +2069,7 @@ function Complete-UpdateCheck($Task, [bool]$Force) {
         else { $state.update = $null }
         if (-not $DryRun) { Save-State }
     } catch {
-        try { $state.lastUpdateCheck = (Get-Date).ToString('o'); if (-not $DryRun) { Save-State } } catch { }   # back off until the next interval
+        try { $state.lastUpdateCheck = (Get-Date).ToString('o'); if (-not $DryRun) { Save-State } } catch { Write-AppLog "could not save the update-check time: $_" }   # back off until the next interval
         return [pscustomobject]@{ Failed = $true }
     }
     return (Get-UpdateInfo $Force)
@@ -2108,6 +2108,10 @@ function Install-Update($Info, [string]$Dir = $PSScriptRoot, [string]$Cfg = $Con
         try {
             $zip = Join-Path $tmp 'release.zip'
             Invoke-WebRequest -Uri $Info.Zip -OutFile $zip -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'workspace-app-update' }
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $za = [System.IO.Compression.ZipFile]::OpenRead($zip)
+            try { $bad = @($za.Entries | Where-Object { $n = $_.FullName.Replace('\', '/'); $n -match '(^|/)\.\.(/|$)' -or $n.StartsWith('/') -or $n -match '^[A-Za-z]:' }) } finally { $za.Dispose() }
+            if ($bad.Count) { return [pscustomobject]@{ Ok = $false; Message = "The downloaded release holds an unsafe path ($($bad[0].FullName)); nothing was changed." } }
             Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x') -Force
             $root = Get-ChildItem -LiteralPath (Join-Path $tmp 'x') -Directory | Select-Object -First 1
             if (-not $root -or -not (Test-Path -LiteralPath (Join-Path $root.FullName 'Start-App.ps1'))) {
@@ -2395,7 +2399,8 @@ function Remove-ArchiveZip([string]$Zip) {
         Add-Type -AssemblyName Microsoft.VisualBasic
         [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($Zip, [Microsoft.VisualBasic.FileIO.UIOption]::AllDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)
     } catch { $r.Message = "Could not remove it: $($_.Exception.Message)"; return $r }
-    if (Test-Path -LiteralPath $Zip) { $r.Message = 'It is still there (cancelled or refused).'; return $r }
+    if (Test-Path -LiteralPath $Zip) { $r.Message = 'It is still there (cancelled or refused).'; Write-AppLog "Remove archive: $Zip was not removed ($($r.Message))"; return $r }
+    Write-AppLog "Remove archive: moved $Zip to the Recycle Bin."
     $r.Ok = $true; $r.Message = 'Moved to the Recycle Bin.'; $r
 }
 
@@ -3817,7 +3822,7 @@ function Set-ClaudeRetention([int]$Days) {
             $new = $txt.Substring(0, $m.Index + 1) + "`r`n  `"cleanupPeriodDays`": $Days$comma" + $rest
         }
         [IO.File]::WriteAllText($f, $new, (New-Object System.Text.UTF8Encoding($false)))
-        $ok = $false; try { $ok = ([int]((Get-Content -LiteralPath $f -Raw | ConvertFrom-Json).cleanupPeriodDays) -eq $Days) } catch { }
+        $ok = $false; try { $ok = ([int]((Get-Content -LiteralPath $f -Raw | ConvertFrom-Json).cleanupPeriodDays) -eq $Days) } catch { Write-AppLog "could not read Claude settings: $_" }
         if (-not $ok) { Copy-Item -LiteralPath $bak -Destination $f -Force; return [pscustomobject]@{ Ok = $false; Message = 'The edited file did not validate; the original was restored.' } }
         [pscustomobject]@{ Ok = $true; Message = "Set cleanupPeriodDays = $Days (backup: $bak)." }
     } catch { [pscustomobject]@{ Ok = $false; Message = "Could not change settings.json: $_" } }
@@ -4320,7 +4325,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
                     $status.Text = 'Open projects updated: {0} open.' -f $ctx.Running.Count
                 }
                 $ctx.Clock.Restart(); $ctx.RunningAt = Get-Date
-            } catch { } finally { $ctx.Busy = $false }
+            } catch { Write-AppLog "background tab refresh failed: $_" } finally { $ctx.Busy = $false }
         }.GetNewClosure())
         $bgTimer.Start()
     }
@@ -4367,7 +4372,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
                         }
                     }
                 }
-            } catch { } finally { $ctx.StatusBusy = $false }
+            } catch { Write-AppLog "status poll failed: $_" } finally { $ctx.StatusBusy = $false }
         }.GetNewClosure())
         $stTimer.Start()
     }
@@ -4675,9 +4680,11 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         if (Test-Path -LiteralPath $dest) { [void][System.Windows.Forms.MessageBox]::Show($form, "Something already exists at:`n$dest`n`nNothing was restored. Move or rename it first.", 'Restore archive', 'OK', 'Warning'); return }
         $q = "Restore $($a.Top) from its zip?`n`n$(if (@($e.Zips).Count -gt 1) { "The newest of $(@($e.Zips).Count) zips is used.`n`n" })Zip:  $($a.Zip)`nInto: $dest`n" + $(if ($a.Files -ge 0) { "Files: $($a.Files)`n" } else { '' }) + "`nThe zip is kept. When it finishes, the number of files restored is compared with the count in the archive's note."
         if ([System.Windows.Forms.MessageBox]::Show($form, $q, 'Restore archive', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { $status.Text = 'Cancelled.'; return }
+        & $Actions.Log "Restore: unzipping $($a.Zip) into $dest ($($a.Files) file(s) expected)."
         $job = & $Actions.RestoreStart $a.Zip $dest $a.Top $a.Files
         $form.Enabled = $false; $ctx.Restoring = $true; $ctx.Busy = $true
         try { while (-not $job.Done) { $status.Text = "Restoring $($a.Top): $($job.Files) of $($job.TotalFiles) file(s)..."; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 } } finally { $form.Enabled = $true; $ctx.Restoring = $false; $ctx.Busy = $false }
+        & $Actions.Log $(if ($job.Error) { "Restore of $($a.Zip) failed: $($job.Error)" } else { "Restore: $($job.Files) file(s) restored to $dest; the zip was kept." })
         if ($job.Error) { $status.Text = "Could not restore: $($job.Error)"; [void][System.Windows.Forms.MessageBox]::Show($form, [string]$job.Error, 'Could not restore', 'OK', 'Warning'); return }
         $ctx.SelectAfter = @($dest); $ctx.AfterNote = "Restored $($a.Top) ($($job.Files) files) to $dest; the zip was kept."; $status.Text = $ctx.AfterNote
         & $ctx.DoRefresh
@@ -5041,7 +5048,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         if ($ctx.CostOn) { $btnRefresh.PerformClick() }
         elseif ($Actions -and $Actions.ArchivesStart) {
             # Find archived zips in the background (cheap: names first, then one entry per candidate zip) without redoing the git scan.
-            try { $ctx.ArcTask = & $Actions.ArchivesStart; $arcTimer.Start() } catch { }
+            try { $ctx.ArcTask = & $Actions.ArchivesStart; $arcTimer.Start() } catch { Write-AppLog "archive scan did not start: $_" }
         }
         # Update check on startup (non-blocking; throttled by updateCheckHours, cached result shown meanwhile).
         $t = & $Update.Start $false
@@ -5839,7 +5846,7 @@ if ($script:CostOn -and $List) {
     $known = @{}; foreach ($e in $script:CostLedger.files.GetEnumerator()) { $known[$e.Key] = [string]$e.Value.sig }
     foreach ($d in $dirs) {
         $cd = Join-Path (Join-Path $env:USERPROFILE '.claude\projects') ($d.FullName -replace '[^A-Za-z0-9]', '-')
-        if (Test-Path -LiteralPath $cd) { try { Merge-CostScan $script:CostLedger (Get-ProjectCostScan $cd $known) } catch { } }
+        if (Test-Path -LiteralPath $cd) { try { Merge-CostScan $script:CostLedger (Get-ProjectCostScan $cd $known) } catch { Write-AppLog "cost scan of a project failed: $_" } }
     }
     Save-CostLedger $script:CostLedger
 }
@@ -5986,7 +5993,7 @@ if ($All) {
         $body = 'param($folders)' + "`n" + "function Get-ArchiveZips {`n" + (Get-Item 'function:Get-ArchiveZips').ScriptBlock.ToString() + "`n}`n" + '@{ Archives = @(Get-ArchiveZips $folders) }'
         $ps = [powershell]::Create(); [void]$ps.AddScript($body).AddArgument([string[]]@(Get-ArchiveSearchFolders))
         @{ PS = $ps; Handle = $ps.BeginInvoke() }
-    }; ArchivesDone = { param($task) try { $out = @($task.PS.EndInvoke($task.Handle)) } finally { $task.PS.Dispose() }; if ($out.Count -and $out[-1] -is [hashtable]) { @(ConvertTo-ArchivedRows $out[-1].Archives) } else { @() } }; RemoveArchive = { param($z) Remove-ArchiveZip ([string]$z) }; RestoreStart = { param($z, $d, $t, $n) Start-RestoreJob ([string]$z) ([string]$d) ([string]$t) ([long]$n) }; Reloaded = { $state.select = @(); if (-not $DryRun) { Save-State }; $script:presets = @(); if (Test-Path -LiteralPath $presetFile) { try { foreach ($x in (Get-Content -LiteralPath $presetFile -Raw | ConvertFrom-Json)) { if ($x) { $script:presets += $x } } } catch { } } }; GetLast = { @($state.last) }; StartupShown = { Add-StartupMark 'build window'; Write-StartupLog }; RemoteAudit = { param($owner, $pick) Show-RemoteAuditDialog $owner $pick $script:RemoteFn }; Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; HistoryAsk = (-not $state.historyAsked -and -not $DryRun); HistoryNeeded = { $h = Get-ClaudeDataHealth; ($null -eq $h.Retention -or $h.Retention -lt 90) }; HistoryDone = { param($answer) $state.historyAsked = ((Get-Date).ToString('o') + ' ' + [string]$answer); Save-State }; SetRetention = { Set-ClaudeRetention 90 }; SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p; if (-not $rootGiven) { $script:Roots = @($p) } }; [bool]$p.Count } }
+    }; ArchivesDone = { param($task) try { $out = @($task.PS.EndInvoke($task.Handle)) } finally { $task.PS.Dispose() }; if ($out.Count -and $out[-1] -is [hashtable]) { @(ConvertTo-ArchivedRows $out[-1].Archives) } else { @() } }; RemoveArchive = { param($z) Remove-ArchiveZip ([string]$z) }; Log = { param($m) Write-AppLog ([string]$m) }; RestoreStart = { param($z, $d, $t, $n) Start-RestoreJob ([string]$z) ([string]$d) ([string]$t) ([long]$n) }; Reloaded = { $state.select = @(); if (-not $DryRun) { Save-State }; $script:presets = @(); if (Test-Path -LiteralPath $presetFile) { try { foreach ($x in (Get-Content -LiteralPath $presetFile -Raw | ConvertFrom-Json)) { if ($x) { $script:presets += $x } } } catch { } } }; GetLast = { @($state.last) }; StartupShown = { Add-StartupMark 'build window'; Write-StartupLog }; RemoteAudit = { param($owner, $pick) Show-RemoteAuditDialog $owner $pick $script:RemoteFn }; Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; HistoryAsk = (-not $state.historyAsked -and -not $DryRun); HistoryNeeded = { $h = Get-ClaudeDataHealth; ($null -eq $h.Retention -or $h.Retention -lt 90) }; HistoryDone = { param($answer) $state.historyAsked = ((Get-Date).ToString('o') + ' ' + [string]$answer); Save-State }; SetRetention = { Set-ClaudeRetention 90 }; SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p; if (-not $rootGiven) { $script:Roots = @($p) } }; [bool]$p.Count } }
     $onIde = { param($paths) Invoke-OpenIde ([string[]]$paths) }
     # Refresh support: rescan the project folders (new/removed projects), then start Get-ProjectFacts for every project in a background
     # runspace and apply the finished result to the rows in place.

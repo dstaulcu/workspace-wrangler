@@ -61,7 +61,8 @@ try {
     Assert ((& git -C $g symbolic-ref --short HEAD) -eq 'main') 'HEAD is main although init.defaultBranch=master'
 
     Section 'archives: discover, restore, remove'
-    Import-Functions 'Initialize-ZipType', 'Start-ArchiveJob', 'Start-RestoreJob', 'Get-ArchiveZips', 'Remove-ArchiveZip', 'Get-ArchiveRestoreCommand'
+    Import-Functions 'Initialize-ZipType', 'Start-ArchiveJob', 'Start-RestoreJob', 'Get-ArchiveZips', 'Remove-ArchiveZip', 'Get-ArchiveRestoreCommand', 'Write-AppLog'
+    $ConfigDir = Join-Path $work 'settings'; $AppVersion = 'test'
     $proj = Join-Path $work 'my proj'; New-Item -ItemType Directory "$proj\src\deep", "$proj\empty" | Out-Null
     'a' | Set-Content "$proj\a.txt"; ('b' * 3000) | Set-Content "$proj\src\deep\b.txt"; 'c' | Set-Content "$proj\src\c.txt"
     $zip = Join-Path $work 'my proj-20261201-1200.zip'
