@@ -63,7 +63,7 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '1.20.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '1.20.1'   # bump on every release; the update check compares it with the latest GitHub release tag
 $script:StartClock = [System.Diagnostics.Stopwatch]::StartNew(); $script:StartMarks = New-Object System.Collections.ArrayList   # startup timing: Add-StartupMark / Write-StartupLog
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
 $AppBrand = @{ name = 'Workspace Wrangler'; shortName = 'Wrangler'; tagline = 'Tame your sea of projects and terminals, and restart your whole workday in one click.'; repo = 'dstaulcu/workspace-wrangler' }
@@ -1751,11 +1751,11 @@ function Show-CleanupDialog($OwnerForm, $Rows, [hashtable]$Opts, [hashtable]$Fn)
 
     $selectedResults = { @($lv.SelectedItems | ForEach-Object { $p = [string]$_.Tag; if ($ctx.Results.ContainsKey($p)) { $ctx.Results[$p] } }) }.GetNewClosure()
     $lv.Add_SelectedIndexChanged({ & $showDetail }.GetNewClosure())
-    $num.Add_ValueChanged({ & $redraw; & $setStatus $(if ([int]$num.Value -le 0) { 'Showing projects of any age.' } else { 'Showing projects idle for at least that many days.' }) }.GetNewClosure())
+    $num.Add_ValueChanged({ if ([int]$num.Value -le 0 -and -not $chkAny.Checked) { $chkAny.Checked = $true }; & $redraw; & $setStatus $(if ([int]$num.Value -le 0) { 'Showing projects of any age.' } else { 'Showing projects idle for at least that many days.' }) }.GetNewClosure())
     $chkAny.Add_CheckedChanged({
         if ($chkAny.Checked) { if ([int]$num.Value -gt 0) { $ctx.LastDays = [int]$num.Value }; $num.Value = 0; $num.Enabled = $false }
         else { $num.Enabled = $true; $num.Value = [Math]::Max(1, [Math]::Min(3650, [int]$ctx.LastDays)) }
-        $btnAgain.PerformClick()   # more (or fewer) projects qualify now: check them
+        if ($btnAgain.Enabled) { $btnAgain.PerformClick() } else { & $setStatus 'Press Check again when the delete has finished.' }   # more (or fewer) projects qualify now: check them
     }.GetNewClosure())
     $chkSafe.Add_CheckedChanged({ & $redraw }.GetNewClosure())
     $btnAgain.Add_Click({
@@ -4348,7 +4348,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $err = ''
         $res = $null
         try { $res = & $OnFactsDone $t } catch { $err = $_.Exception.Message }
-        if ($err) { $status.Text = "Could not refresh: $err"; & $fill; return }   # rows may already have changed: redraw
+        if ($err) { $ctx.RefreshAgain = $false; $ctx.SelectAfter = @(); $status.Text = "Could not refresh: $err"; & $fill; return }   # rows may already have changed: redraw
         if ($res -and $null -ne $res.Archived) { $ctx.Archived = @($res.Archived); $ctx.ArchivedMap = @{}; foreach ($a in $ctx.Archived) { $ctx.ArchivedMap[[string]$a.Path] = $a } }
         # Keep newest-activity-first order (sorted in place so every closure still sees the same list).
         $sorted = @($Rows | Sort-Object LastActiveDt -Descending)
@@ -4362,8 +4362,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $extra = ''; if ($res -and ($res.Added -or $res.Removed)) { $extra = " ($($res.Added) new, $($res.Removed) gone)" } elseif ($res -and $res.Skipped) { $extra = ' (folders not rescanned: the list was narrowed by a command-line switch)' }
         $costNote = ''; if ($ctx.CostOn) { $sum = 0.0; $n = 0; foreach ($r in $Rows) { if ($null -ne $r.CostUsd) { $sum += [double]$r.CostUsd; $n++ } }; $costNote = ' Cost so far: $' + $sum.ToString('N2') + " across $n project(s)." }
         $status.Text = ('{0} open project(s); {1} project(s) refreshed{2}.' -f $ctx.Running.Count, @($Rows).Count, $extra) + $costNote
-        if ($ctx.SelectAfter.Count) { & $setSelection @($ctx.SelectAfter | Where-Object { $live.ContainsKey([string]$_) }); $ctx.SelectAfter = @() }   # e.g. the project New project just made
-        if ($ctx.AfterNote) { $status.Text = $ctx.AfterNote + ' ' + $status.Text; $ctx.AfterNote = '' }
+        if ($ctx.SelectAfter.Count) { & $setSelection @($ctx.SelectAfter | Where-Object { $live.ContainsKey([string]$_) }); if (-not $ctx.RefreshAgain) { $ctx.SelectAfter = @() } }   # a queued refresh will see folders this one missed   # e.g. the project New project just made
+        if ($ctx.AfterNote -and -not $ctx.RefreshAgain) { $status.Text = $ctx.AfterNote + ' ' + $status.Text; $ctx.AfterNote = '' }
         if ($ctx.RefreshAgain) { $ctx.RefreshAgain = $false; & $ctx.DoRefresh }
     }.GetNewClosure())
     $doRefresh = {
@@ -4545,6 +4545,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         else { & $Update.Restart; $form.Close() }   # the list was narrowed by a command-line switch, which a rescan would widen
     }.GetNewClosure()
     $actNewProject = { & $reloadAfter (& $Actions.NewProject $form) }.GetNewClosure()
+    $form.Add_FormClosing({ param($s, $e) if ($ctx.Restoring) { $e.Cancel = $true; $status.Text = 'Still restoring an archive; it can be closed when it finishes.' } }.GetNewClosure())
     # Restore an archived project from its zip (listed under "Archived (zip)"): extract next to where it was, check the file count, never delete the zip.
     $actRestore = {
         param([string]$ZipPath)
@@ -4556,8 +4557,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $q = "Restore $($a.Top) from its zip?`n`nZip:  $($a.Zip)`nInto: $dest`n" + $(if ($a.Files -ge 0) { "Files: $($a.Files)`n" } else { '' }) + "`nThe zip is kept. When it finishes, the number of files restored is compared with the count in the archive's note."
         if ([System.Windows.Forms.MessageBox]::Show($form, $q, 'Restore archive', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { $status.Text = 'Cancelled.'; return }
         $job = & $Actions.RestoreStart $a.Zip $dest $a.Top $a.Files
-        $form.Enabled = $false
-        try { while (-not $job.Done) { $status.Text = "Restoring $($a.Top): $($job.Files) of $($job.TotalFiles) file(s)..."; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 } } finally { $form.Enabled = $true }
+        $form.Enabled = $false; $ctx.Restoring = $true; $ctx.Busy = $true
+        try { while (-not $job.Done) { $status.Text = "Restoring $($a.Top): $($job.Files) of $($job.TotalFiles) file(s)..."; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 } } finally { $form.Enabled = $true; $ctx.Restoring = $false; $ctx.Busy = $false }
         if ($job.Error) { $status.Text = "Could not restore: $($job.Error)"; [void][System.Windows.Forms.MessageBox]::Show($form, [string]$job.Error, 'Could not restore', 'OK', 'Warning'); return }
         $ctx.SelectAfter = @($dest); $ctx.AfterNote = "Restored $($a.Top) ($($job.Files) files) to $dest; the zip was kept."; $status.Text = $ctx.AfterNote
         & $ctx.DoRefresh
@@ -4635,10 +4636,14 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $s.Items.Clear()
         $sel = @(& $selRows)
         $arSel = @($ctx.Sel | Where-Object { $ctx.ArchivedMap.ContainsKey([string]$_) })
-        if (-not $sel.Count -and $arSel.Count -eq 1) {   # an archived project (a zip this app made): the one thing to do with it is restore it
+        if ($arSel.Count -eq 1) {   # an archived project (a zip this app made): the one thing to do with it is restore it
             $ae = $ctx.ArchivedMap[[string]$arSel[0]]
             $rm = $s.Items.Add("Restore $($ae.Archive.Top) from its zip..."); $rm.ToolTipText = 'Unzip it back where it was (or next to the zip), check the file count against the archive note, and keep the zip.'
             $rm.Tag = @{ Fn = $actRestore; A = @([string]$arSel[0]) }; $rm.Add_Click($menuClick)
+            if (-not $sel.Count) { return }
+            [void]$s.Items.Add('-')
+        } elseif ($arSel.Count -gt 1 -and -not $sel.Count) {
+            $hi = $s.Items.Add('Restore one archived project at a time'); $hi.Enabled = $false
             return
         }
         if (-not $sel.Count) {   # right-click on empty space: New project, and Reopen last session when there is one
@@ -4860,9 +4865,10 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $btnSettings.Add_Click({ $menu.Show($btnSettings, (New-Object System.Drawing.Point(0, $btnSettings.Height))) }.GetNewClosure())
     $btnSwitch.Add_Click({
         $path = ''
-        if ($lv.SelectedItems.Count -gt 0) { $path = [string]$lv.SelectedItems[0].Tag } elseif ($ctx.Sel.Count -gt 0) { $path = [string]@($ctx.Sel)[0] }
-        if (-not $path) { $status.Text = 'Select a project first, then Switch.'; return }
+        $real = @($ctx.Sel | Where-Object { -not $ctx.ArchivedMap.ContainsKey([string]$_) })
+        if ($lv.SelectedItems.Count -gt 0 -and -not $ctx.ArchivedMap.ContainsKey([string]$lv.SelectedItems[0].Tag)) { $path = [string]$lv.SelectedItems[0].Tag } elseif ($real.Count -gt 0) { $path = [string]$real[0] }
         $name = ($Rows | Where-Object { $_.Path -eq $path } | Select-Object -First 1).Name
+        if (-not $path -or -not $name) { $status.Text = 'Select a project first, then Switch.'; return }
         if (& $OnSwitch $name) {
             $status.Text = "Switched to $name."
         } else {
@@ -4870,17 +4876,17 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         }
     }.GetNewClosure())
     $btnIde.Add_Click({
-        $paths = @($ctx.Sel)
+        $paths = @($ctx.Sel | Where-Object { -not $ctx.ArchivedMap.ContainsKey([string]$_) })   # archived zips are not projects
         if ($paths.Count -eq 0) { $status.Text = 'Select a project first, then IDE.'; return }
         try { $status.Text = [string](& $OnIde $paths) } catch { $status.Text = "Could not open the IDE: $_" }
     }.GetNewClosure())
     $btnGo.Add_Click({
-        if ($ctx.Sel.Count -eq 0) {
+        $paths = @($ctx.Sel | Where-Object { -not $ctx.ArchivedMap.ContainsKey([string]$_) })   # archived zips are not projects
+        if ($paths.Count -eq 0) {
             $m = 'Select at least one project to launch.'
             if (@(& $ctx.LastRows).Count) { $m += ' Right-click an empty part of the list (or any row) for Reopen last session.' }
             $status.Text = $m; return
         }
-        $paths = @($ctx.Sel)
         $force = [bool]([System.Windows.Forms.Control]::ModifierKeys -band [System.Windows.Forms.Keys]::Shift)   # Shift+Launch = open a new copy even if already open
         & $OnLaunch $paths $false $force
         $ctx.Sel.Clear()
@@ -5638,7 +5644,7 @@ function Get-ProjectDirs {
     foreach ($c in $candidates) {
         $full = $c.TrimEnd('\')
         $leaf = Split-Path -Leaf $full
-        if (-not $leaf -or $leaf -like '.*' -or $Ignore -contains $leaf) { continue }
+        if (-not $leaf -or $leaf -like '.*' -or $leaf -like '*.restoring' -or $Ignore -contains $leaf) { continue }   # *.restoring = an unfinished archive restore
         $key = $full.ToLowerInvariant()
         if ($seenPaths.ContainsKey($key)) { continue }
         $seenPaths[$key] = $true
@@ -5850,7 +5856,7 @@ if ($All) {
     $onArrange = { param($style, $ignoreSaved) Invoke-ArrangeOpen ([string]$style) ([bool]$ignoreSaved) }
     $onGitOp = { param($op, $row, $form, $preset) try { Invoke-PickerGitOp ([string]$op) $row $form ([string]$preset) } catch { Write-AppLog "git $op crashed: $_ $($_.ScriptStackTrace)"; throw } }
     $onCascade = { param($self) Invoke-CascadeFront ([int64]$self) }
-    $actions = @{ CanRescan = ($rescanAllowed -and -not $rootGiven); RestoreStart = { param($z, $d, $t, $n) Start-RestoreJob ([string]$z) ([string]$d) ([string]$t) ([long]$n) }; Reloaded = { $state.select = @(); $script:presets = @(); if (Test-Path -LiteralPath $presetFile) { try { foreach ($x in (Get-Content -LiteralPath $presetFile -Raw | ConvertFrom-Json)) { if ($x) { $script:presets += $x } } } catch { } } }; GetLast = { @($state.last) }; StartupShown = { Add-StartupMark 'build window'; Write-StartupLog }; RemoteAudit = { param($owner, $pick) Show-RemoteAuditDialog $owner $pick $script:RemoteFn }; Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; HistoryAsk = (-not $state.historyAsked -and -not $DryRun); HistoryNeeded = { $h = Get-ClaudeDataHealth; ($null -eq $h.Retention -or $h.Retention -lt 90) }; HistoryDone = { param($answer) $state.historyAsked = ((Get-Date).ToString('o') + ' ' + [string]$answer); Save-State }; SetRetention = { Set-ClaudeRetention 90 }; SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p; if (-not $rootGiven) { $script:Roots = @($p) } }; [bool]$p.Count } }
+    $actions = @{ CanRescan = ($rescanAllowed -and -not $rootGiven); RestoreStart = { param($z, $d, $t, $n) Start-RestoreJob ([string]$z) ([string]$d) ([string]$t) ([long]$n) }; Reloaded = { $state.select = @(); if (-not $DryRun) { Save-State }; $script:presets = @(); if (Test-Path -LiteralPath $presetFile) { try { foreach ($x in (Get-Content -LiteralPath $presetFile -Raw | ConvertFrom-Json)) { if ($x) { $script:presets += $x } } } catch { } } }; GetLast = { @($state.last) }; StartupShown = { Add-StartupMark 'build window'; Write-StartupLog }; RemoteAudit = { param($owner, $pick) Show-RemoteAuditDialog $owner $pick $script:RemoteFn }; Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; HistoryAsk = (-not $state.historyAsked -and -not $DryRun); HistoryNeeded = { $h = Get-ClaudeDataHealth; ($null -eq $h.Retention -or $h.Retention -lt 90) }; HistoryDone = { param($answer) $state.historyAsked = ((Get-Date).ToString('o') + ' ' + [string]$answer); Save-State }; SetRetention = { Set-ClaudeRetention 90 }; SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p; if (-not $rootGiven) { $script:Roots = @($p) } }; [bool]$p.Count } }
     $onIde = { param($paths) Invoke-OpenIde ([string[]]$paths) }
     # Refresh support: rescan the project folders (new/removed projects), then start Get-ProjectFacts for every project in a background
     # runspace and apply the finished result to the rows in place.

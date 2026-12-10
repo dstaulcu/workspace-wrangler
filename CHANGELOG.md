@@ -4,6 +4,17 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 1.20.1 - 2026-12-09
+
+### Fixed
+- **Archived projects can no longer be launched or opened by mistake, and a new project is selected reliably.** Fixes found in a review of 1.20.0.
+  - IDE, Launch and Switch ignore archived (zip) rows, even after Select all.
+  - Creating a project while a refresh is running still selects it afterwards.
+  - A failed restore leaves `<name>.restoring` behind, which is no longer listed as a project; the window cannot be closed while a restore is writing.
+  - The Restore menu entry also shows when an archived row is selected together with real projects, and says so when several archived rows are selected.
+  - The Free up space "Any age" box follows the days box (0 ticks it), and ticking it during a delete says to press Check again afterwards.
+  - The one-off "select" request saved by New project is cleared on disk straight away.
+
 ## 1.20.0 - 2026-12-09
 
 ### Added
