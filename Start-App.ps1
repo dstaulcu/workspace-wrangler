@@ -4395,7 +4395,14 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         param($s, $e)
         if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape -and $filterBox.TextLength -gt 0) { $filterBox.Clear(); $e.Handled = $true; $e.SuppressKeyPress = $true }
     }.GetNewClosure())
-    $stateBox.Add_SelectedIndexChanged({ & $fill; $status.Text = '{0} of {1} project(s) shown.' -f $lv.Items.Count, @($Rows).Count }.GetNewClosure())
+    # "N of M project(s) shown", counting real projects and archived zips separately (archived rows are not projects).
+    $ctx.ShownText = {
+        $sa = 0; foreach ($i in $lv.Items) { if ($ctx.ArchivedMap.ContainsKey([string]$i.Tag)) { $sa++ } }
+        $s = '{0} of {1} project(s) shown' -f ($lv.Items.Count - $sa), @($Rows).Count
+        if ($ctx.Archived.Count) { $s += ', {0} of {1} archived zip(s)' -f $sa, $ctx.Archived.Count }
+        $s + '.'
+    }.GetNewClosure()
+    $stateBox.Add_SelectedIndexChanged({ & $fill; $status.Text = & $ctx.ShownText }.GetNewClosure())
     # Click a column header to sort by it; click again to reverse. Dates, Open and State start with the most useful end first.
     $ctx.SortCol = -1; $ctx.SortDesc = $false
     $colNames = @($lv.Columns | ForEach-Object { $_.Text })

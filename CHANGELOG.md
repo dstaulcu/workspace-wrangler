@@ -10,6 +10,9 @@ version when you release.
 - **A "Not archived" filter.** The state dropdown has a new entry that hides archived (zip) rows and shows only real projects.
 - **Remove archives you no longer need.** Right-click one or more archived (zip) rows and choose **Remove archive...**: the zip files are moved to the Recycle Bin after a confirmation that warns when a zip is the only copy of a project.
 
+### Fixed
+- The status line after choosing a filter said things like "31 of 7 project(s) shown" once archived (zip) rows were listed. It now counts projects and archived zips separately, e.g. "7 of 7 project(s) shown, 24 of 24 archived zip(s)".
+
 ## 1.21.0 - 2026-12-10
 
 ### Added
