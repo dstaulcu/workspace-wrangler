@@ -2406,15 +2406,21 @@ function Get-ArchiveSearchFolders {
 
 # Turns Get-ArchiveZips results into the display-only list rows. Archives whose folder exists again are left out.
 function ConvertTo-ArchivedRows($Archives) {
-    $arch = @()
+    $live = @()
     foreach ($a in @($Archives)) {
         if (-not $a -or -not $a.Zip) { continue }
         if ($a.Original -and (Test-Path -LiteralPath ([string]$a.Original))) { continue }
         if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent ([string]$a.Zip)) ([string]$a.Top))) { continue }
-        $dt = [datetime]$a.Date
-        $arch += [pscustomobject]@{ Name = "$($a.Top) (archived)"; Path = [string]$a.Zip; LastActiveDt = $dt; Relative = (Format-Relative $dt); LastActive = $dt.ToString('yyyy-MM-dd HH:mm'); IsGit = $false; RemoteUrl = $null; Branch = ''; Dirty = $null; OriginHead = ''; HasUpstream = $false; Ahead = $null; BranchHint = ''; HasHistory = $false; HasPreset = $false; CostUsd = $null; CostText = ''; CostTip = ''; Archived = $true; Archive = $a }
+        $live += $a
     }
-    $arch
+    # One row per archived project: several zips of the same project (archived on different days) collapse into the newest, with the count shown.
+    $arch = @()
+    foreach ($g in @($live | Group-Object { ([string]$_.Top).ToLowerInvariant() })) {
+        $zips = @($g.Group | Sort-Object { [datetime]$_.Date } -Descending); $a = $zips[0]; $dt = [datetime]$a.Date
+        $label = $(if ($zips.Count -gt 1) { "$($a.Top) (archived, $($zips.Count) zips)" } else { "$($a.Top) (archived)" })
+        $arch += [pscustomobject]@{ Name = $label; Path = [string]$a.Zip; LastActiveDt = $dt; Relative = (Format-Relative $dt); LastActive = $dt.ToString('yyyy-MM-dd HH:mm'); IsGit = $false; RemoteUrl = $null; Branch = ''; Dirty = $null; OriginHead = ''; HasUpstream = $false; Ahead = $null; BranchHint = ''; HasHistory = $false; HasPreset = $false; CostUsd = $null; CostText = ''; CostTip = ''; Archived = $true; Archive = $a; Zips = $zips }
+    }
+    @($arch | Sort-Object LastActiveDt -Descending)
 }
 
 # Starts zipping $Dir into $Zip on a background thread and returns the WoZip job (poll .Done / .Error / .Bytes / .Phase). Refuses a zip inside the folder itself.
@@ -4399,7 +4405,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $ctx.ShownText = {
         $sa = 0; foreach ($i in $lv.Items) { if ($ctx.ArchivedMap.ContainsKey([string]$i.Tag)) { $sa++ } }
         $s = '{0} of {1} project(s) shown' -f ($lv.Items.Count - $sa), @($Rows).Count
-        if ($ctx.Archived.Count) { $s += ', {0} of {1} archived zip(s)' -f $sa, $ctx.Archived.Count }
+        if ($ctx.Archived.Count) { $s += ', {0} of {1} archived project(s)' -f $sa, $ctx.Archived.Count }
         $s + '.'
     }.GetNewClosure()
     $stateBox.Add_SelectedIndexChanged({ & $fill; $status.Text = & $ctx.ShownText }.GetNewClosure())
@@ -4426,7 +4432,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $arcTimer.Stop(); $ctx.ArcTask = $null
         try { $ctx.Archived = @(& $Actions.ArchivesDone $t) } catch { $ctx.Archived = @() }
         $ctx.ArchivedMap = @{}; foreach ($a in $ctx.Archived) { $ctx.ArchivedMap[[string]$a.Path] = $a }
-        if ($ctx.Archived.Count) { & $fill; $status.Text = "$($status.Text) $($ctx.Archived.Count) archived zip(s) listed (Restore: right-click one)." }
+        if ($ctx.Archived.Count) { & $fill; $status.Text = "$($status.Text) $($ctx.Archived.Count) archived project(s) listed (right-click one to Restore or Remove)." }
     }.GetNewClosure())
     $factsTimer = New-Object System.Windows.Forms.Timer
     $factsTimer.Interval = 300
@@ -4642,17 +4648,22 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $items = @($Zips | ForEach-Object { $ctx.ArchivedMap[[string]$_] } | Where-Object { $_ })
         if (-not $items.Count) { return }
         $nl = [Environment]::NewLine
-        $lines = @($items | Select-Object -First 10 | ForEach-Object { '  ' + [IO.Path]::GetFileName([string]$_.Path) + $(if (-not $_.Archive.Remote) { '   (no remote: the only copy)' }) })
-        $more = $(if ($items.Count -gt 10) { "$nl  ... and $($items.Count - 10) more" } else { '' })
+        $zipsAll = @($items | ForEach-Object { @($_.Zips) } | Where-Object { $_ })
+        $lines = @($zipsAll | Select-Object -First 10 | ForEach-Object { '  ' + [IO.Path]::GetFileName([string]$_.Zip) + $(if (-not $_.Remote) { '   (no remote: the only copy)' }) })
+        $more = $(if ($zipsAll.Count -gt 10) { "$nl  ... and $($zipsAll.Count - 10) more" } else { '' })
         $only = @($items | Where-Object { -not $_.Archive.Remote }).Count
-        $q = "Remove $($items.Count) archive(s)?$nl$nl" + ($lines -join $nl) + $more + "$nl${nl}The zip file(s) are moved to the Recycle Bin, so they can be put back from there. The project folders are already gone from disk, so a zip is the way back to that project" + $(if ($only) { "; $only of these have no remote, so the zip is the ONLY copy" } else { '' }) + '.'
+        $q = "Remove $($zipsAll.Count) zip file(s) of $($items.Count) archived project(s)?$nl$nl" + ($lines -join $nl) + $more + "$nl${nl}The zip file(s) are moved to the Recycle Bin, so they can be put back from there. The project folders are already gone from disk, so a zip is the way back to that project" + $(if ($only) { "; $only of these have no remote, so the zip is the ONLY copy" } else { '' }) + '.'
         if ([System.Windows.Forms.MessageBox]::Show($form, $q, 'Remove archive', 'YesNo', 'Warning', 'Button2') -ne [System.Windows.Forms.DialogResult]::Yes) { $status.Text = 'Cancelled. Nothing was removed.'; return }
         $gone = @(); $failed = @()
-        foreach ($e in $items) { $r = & $Actions.RemoveArchive ([string]$e.Path); if ($r.Ok) { $gone += [string]$e.Path } else { $failed += ([IO.Path]::GetFileName([string]$e.Path) + ': ' + $r.Message) } }
+        foreach ($e in $items) {
+            $ok = $true
+            foreach ($z in @($e.Zips)) { $r = & $Actions.RemoveArchive ([string]$z.Zip); if (-not $r.Ok) { $ok = $false; $failed += ([IO.Path]::GetFileName([string]$z.Zip) + ': ' + $r.Message) } }
+            if ($ok) { $gone += [string]$e.Path }
+        }
         $ctx.Archived = @($ctx.Archived | Where-Object { $gone -notcontains [string]$_.Path })
         foreach ($p in $gone) { [void]$ctx.ArchivedMap.Remove($p); [void]$ctx.Sel.Remove($p) }
         & $fill
-        $status.Text = "Removed $($gone.Count) archive(s) (Recycle Bin)." + $(if ($failed.Count) { " $($failed.Count) could not be removed: " + ($failed -join '; ') } else { '' })
+        $status.Text = "Removed $($gone.Count) archived project(s) (zips moved to the Recycle Bin)." + $(if ($failed.Count) { " $($failed.Count) could not be removed: " + ($failed -join '; ') } else { '' })
     }.GetNewClosure()
     # Restore an archived project from its zip (listed under "Archived (zip)"): extract next to where it was, check the file count, never delete the zip.
     $actRestore = {
@@ -4662,7 +4673,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $dest = Join-Path (Split-Path -Parent ([string]$a.Zip)) ([string]$a.Top)   # next to the zip, which is where Archive puts it by default
         if ($a.Original -and (Test-Path -LiteralPath (Split-Path -Parent ([string]$a.Original)) -PathType Container)) { $dest = [string]$a.Original }
         if (Test-Path -LiteralPath $dest) { [void][System.Windows.Forms.MessageBox]::Show($form, "Something already exists at:`n$dest`n`nNothing was restored. Move or rename it first.", 'Restore archive', 'OK', 'Warning'); return }
-        $q = "Restore $($a.Top) from its zip?`n`nZip:  $($a.Zip)`nInto: $dest`n" + $(if ($a.Files -ge 0) { "Files: $($a.Files)`n" } else { '' }) + "`nThe zip is kept. When it finishes, the number of files restored is compared with the count in the archive's note."
+        $q = "Restore $($a.Top) from its zip?`n`n$(if (@($e.Zips).Count -gt 1) { "The newest of $(@($e.Zips).Count) zips is used.`n`n" })Zip:  $($a.Zip)`nInto: $dest`n" + $(if ($a.Files -ge 0) { "Files: $($a.Files)`n" } else { '' }) + "`nThe zip is kept. When it finishes, the number of files restored is compared with the count in the archive's note."
         if ([System.Windows.Forms.MessageBox]::Show($form, $q, 'Restore archive', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { $status.Text = 'Cancelled.'; return }
         $job = & $Actions.RestoreStart $a.Zip $dest $a.Top $a.Files
         $form.Enabled = $false; $ctx.Restoring = $true; $ctx.Busy = $true

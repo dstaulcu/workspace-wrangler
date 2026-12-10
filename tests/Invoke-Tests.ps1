@@ -92,6 +92,16 @@ try {
     $r = Remove-ArchiveZip (Join-Path $work 'plain.zip'); Assert (-not $r.Ok -and (Test-Path (Join-Path $work 'plain.zip'))) 'Remove-ArchiveZip leaves a zip that is not the app''s archive'
     $r = Remove-ArchiveZip $zip; Assert ($r.Ok -and -not (Test-Path $zip)) 'Remove-ArchiveZip recycles the app''s archive' $r.Message
 
+    Section 'archived rows: several zips of one project collapse into one row'
+    Import-Functions 'ConvertTo-ArchivedRows', 'Format-Relative'
+    $mkA = { param($top, $zipName, $days) [pscustomobject]@{ Zip = (Join-Path $work $zipName); Top = $top; Original = (Join-Path $work ('gone\' + $top)); Files = 1; Remote = ''; ZipBytes = 10; Date = (Get-Date).AddDays(-$days) } }
+    $rows = @(ConvertTo-ArchivedRows @((& $mkA 'alpha' 'alpha-20261201-1000.zip' 5), (& $mkA 'alpha' 'alpha-20261203-1000.zip' 3), (& $mkA 'beta' 'beta-20261202-1000.zip' 4)))
+    Assert ($rows.Count -eq 2) 'two projects -> two rows' "got $($rows.Count)"
+    $al = @($rows | Where-Object { $_.Name -like 'alpha*' })[0]
+    Assert ($al.Name -eq 'alpha (archived, 2 zips)' -and @($al.Zips).Count -eq 2 -and $al.Path -like '*20261203*') 'the newest zip represents the group; the count is shown' $al.Name
+    Assert ($rows[0].LastActiveDt -ge $rows[1].LastActiveDt) 'rows are newest first'
+    $back = Join-Path $work 'gone\alpha'; New-Item -ItemType Directory $back -Force | Out-Null
+    Assert (@(ConvertTo-ArchivedRows @((& $mkA 'alpha' 'alpha-20261201-1000.zip' 5))).Count -eq 0) 'an archive whose folder exists again is not listed'
     Section 'command line on a demo workspace'
     $demo = Join-Path $work 'demo'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tools\New-DemoWorkspace.ps1') -Path $demo | Out-Null
