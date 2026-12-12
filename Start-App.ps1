@@ -63,7 +63,7 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '2.1.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '3.0.0'   # bump on every release; the update check compares it with the latest GitHub release tag
 $script:AppRoot = $PSScriptRoot   # the install folder; the functions in lib\ use it (their own $PSScriptRoot would be lib\)
 $script:StartClock = [System.Diagnostics.Stopwatch]::StartNew(); $script:StartMarks = New-Object System.Collections.ArrayList   # startup timing: Add-StartupMark / Write-StartupLog
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
@@ -81,7 +81,7 @@ $cfg = @{
     checkForUpdates = $true; updateCheckHours = 24; updateRepo = $AppRepo
     gitOpsOrg = ''; gitOpsTargets = @(); gitOpsVisibility = 'private'; defaultBranch = 'main'
     ide = 'code'; ideArgs = '-n'; git = 'git'; hotkey = 'Ctrl+Alt+W'; claudeVariants = @(); theme = 'system'; zoom = 100
-    showStatus = $true; statusNotify = $true; compileCache = $true
+    showStatus = $true; statusNotify = $true; speakStatus = $false; speakVoice = ''; compileCache = $true
     cleanupDays = 90; archiveIdleDays = 7; cleanupParallel = 3; quotaGB = 0; quotaFiles = 0; archiveFolder = ''   # Free up space: idle days before a project is offered for local deletion; folders deleted at once
 }
 # Settings live outside the repo so they survive updates; files from older versions are moved over once.
@@ -158,13 +158,12 @@ if (Test-Path -LiteralPath $stateFile) {
         $state.select = @($s.select | Where-Object { $_ })
         if ($s.lastUpdateCheck) { $state.lastUpdateCheck = [string]$s.lastUpdateCheck }
         if ($s.skipVersion) { $state.skipVersion = [string]$s.skipVersion }
-        if ($s.historyAsked) { $state.historyAsked = [string]$s.historyAsked }
         if ($s.update) { $state.update = $s.update }
         if ($s.pending) { foreach ($pp in $s.pending.PSObject.Properties) { $state.pending[$pp.Name] = [string]$pp.Value } }
     } catch { Write-Warning "Could not parse state.json: $_" }
 }
 function Save-State {
-    try { New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null; ([pscustomobject]@{ last = @($state.last); select = @($state.select); lastUpdateCheck = $state.lastUpdateCheck; skipVersion = $state.skipVersion; historyAsked = $state.historyAsked; update = $state.update; pending = $state.pending } | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $stateFile -Encoding UTF8 }
+    try { New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null; ([pscustomobject]@{ last = @($state.last); select = @($state.select); lastUpdateCheck = $state.lastUpdateCheck; skipVersion = $state.skipVersion; update = $state.update; pending = $state.pending } | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $stateFile -Encoding UTF8 }
     catch { Write-Warning "Could not save state.json: $_" }
 }
 
@@ -181,8 +180,8 @@ function Get-Preset([string]$Name) { $presets | Where-Object { $_.name -ieq $Nam
 # The code lives in lib\*.ps1, dot-sourced here so every function is defined in this script's scope (closures and runspace setup depend on that).
 . (Join-Path $PSScriptRoot 'lib\Compile.ps1')
 . (Join-Path $PSScriptRoot 'lib\Git.ps1')
-. (Join-Path $PSScriptRoot 'lib\Cost.ps1')
 . (Join-Path $PSScriptRoot 'lib\Windows.ps1')
+. (Join-Path $PSScriptRoot 'lib\Speech.ps1')
 . (Join-Path $PSScriptRoot 'lib\Update.ps1')
 . (Join-Path $PSScriptRoot 'lib\Archive.ps1')
 . (Join-Path $PSScriptRoot 'lib\Cleanup.ps1')
@@ -324,7 +323,7 @@ function Get-DiagnosticsText {
         "$AppName v$AppVersion",
         "OS: $([Environment]::OSVersion.VersionString)   PowerShell: $($PSVersionTable.PSVersion)",
         "git: $(& $tool 'git' @('--version'))   gh: $(& $tool 'gh' @('--version'))   wt: $(if (Get-Command wt.exe -ErrorAction SilentlyContinue) { 'found' } else { 'not found' })",
-        "Project folders configured: $(@($Roots).Count)   showCost: $($cfg.showCost)   showStatus: $($cfg.showStatus)",
+        "Project folders configured: $(@($Roots).Count)   showStatus: $($cfg.showStatus)",
         '',
         'Recent log:'
     )
@@ -647,10 +646,8 @@ function New-Row($d, [bool]$Scan, [bool]$Git, $Facts) {
         BranchHint = ''
         HasHistory = (Test-ClaudeHistory $d.FullName)
         HasPreset = [bool](Get-Preset $d.Name)
-        CostUsd = $null; CostText = ''; CostTip = ''
     }
     $row.BranchHint = Get-BranchNameHint ([string]$row.Branch) ([string]$row.OriginHead)
-    Set-RowCost $row
     $row
 }
 
@@ -667,20 +664,7 @@ if ($Project.Count -gt 0 -and -not $List -and -not $CleanupScan) {
     return
 }
 
-# Project cost is opt-in (config showCost). The ledger and prices are loaded once here; rows read from them.
-$script:CostOn = ($cfg.showCost -eq $true)
-$script:CostLedger = $null; $script:Prices = $null
-if ($script:CostOn) { $script:CostLedger = Read-CostLedger; $script:Prices = Get-ModelPrices }
 $needGit = [bool]$cfg.gitInfo -and ($List -or $CleanupScan -or $RemoteScan -or ($Picker -eq 'Forms' -and -not $All))
-# -List has no window to refresh in the background, so scan session files for cost right here (picker starts use the ledger, then refresh in the background).
-if ($script:CostOn -and $List) {
-    $known = @{}; foreach ($e in $script:CostLedger.files.GetEnumerator()) { $known[$e.Key] = [string]$e.Value.sig }
-    foreach ($d in $dirs) {
-        $cd = Join-Path (Join-Path $env:USERPROFILE '.claude\projects') ($d.FullName -replace '[^A-Za-z0-9]', '-')
-        if (Test-Path -LiteralPath $cd) { try { Merge-CostScan $script:CostLedger (Get-ProjectCostScan $cd $known) } catch { Write-AppLog "cost scan of a project failed: $_" } }
-    }
-    Save-CostLedger $script:CostLedger
-}
 $facts = Get-ProjectFacts $dirs $true $needGit
 Add-StartupMark ('git state and last activity (' + $dirs.Count + ' projects)')
 $rows = @($dirs | ForEach-Object { New-Row $_ $true $needGit $facts } | Sort-Object LastActiveDt -Descending)
@@ -702,7 +686,7 @@ if ($List) {
             lastActive = $(if ($_.LastActiveDt) { $_.LastActiveDt.ToString('o') } else { $null })
             isGit = $_.IsGit; branch = $_.Branch; dirty = $_.Dirty; remoteUrl = $_.RemoteUrl
             running = [bool]($running | Where-Object { $_ -ieq $n })
-            hasClaudeHistory = $_.HasHistory; hasPreset = $_.HasPreset; costUsd = $_.CostUsd   # costUsd is null unless showCost is on
+            hasClaudeHistory = $_.HasHistory; hasPreset = $_.HasPreset
             claudeStatus = $(if ($stMap.ContainsKey($stk)) { $stMap[$stk].State } else { $null })   # started | working | waiting | done | ended (raw hook state); null unless showStatus is on
         } })
     ConvertTo-Json -InputObject $out -Depth 3
@@ -824,22 +808,20 @@ if ($All) {
         $body = 'param($folders)' + "`n" + "function Get-ArchiveZips {`n" + (Get-Item 'function:Get-ArchiveZips').ScriptBlock.ToString() + "`n}`n" + '@{ Archives = @(Get-ArchiveZips $folders) }'
         $ps = [powershell]::Create(); [void]$ps.AddScript($body).AddArgument([string[]]@(Get-ArchiveSearchFolders))
         @{ PS = $ps; Handle = $ps.BeginInvoke() }
-    }; ArchivesDone = { param($task) try { $out = @($task.PS.EndInvoke($task.Handle)) } finally { $task.PS.Dispose() }; if ($out.Count -and $out[-1] -is [hashtable]) { @(ConvertTo-ArchivedRows $out[-1].Archives) } else { @() } }; RemoveArchive = { param($z) Remove-ArchiveZip ([string]$z) }; Log = { param($m) Write-AppLog ([string]$m) }; RestoreStart = { param($z, $d, $t, $n) Start-RestoreJob ([string]$z) ([string]$d) ([string]$t) ([long]$n) }; Reloaded = { $state.select = @(); if (-not $DryRun) { Save-State }; $script:presets = @(); if (Test-Path -LiteralPath $presetFile) { try { foreach ($x in (Get-Content -LiteralPath $presetFile -Raw | ConvertFrom-Json)) { if ($x) { $script:presets += $x } } } catch { } } }; GetLast = { @($state.last) }; StartupShown = { Add-StartupMark 'build window'; Write-StartupLog }; RemoteAudit = { param($owner, $pick) Show-RemoteAuditDialog $owner $pick $script:RemoteFn }; Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; CostOn = $script:CostOn; HistoryAsk = (-not $state.historyAsked -and -not $DryRun); HistoryNeeded = { $h = Get-ClaudeDataHealth; ($null -eq $h.Retention -or $h.Retention -lt 90) }; HistoryDone = { param($answer) $state.historyAsked = ((Get-Date).ToString('o') + ' ' + [string]$answer); Save-State }; SetRetention = { Set-ClaudeRetention 90 }; SetCost = { param($v) Set-ConfigValue 'showCost' ([bool]$v) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; Health = { param($owner) Show-DataHealthDialog $owner }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p; if (-not $rootGiven) { $script:Roots = @($p) } }; [bool]$p.Count } }
+    }; ArchivesDone = { param($task) try { $out = @($task.PS.EndInvoke($task.Handle)) } finally { $task.PS.Dispose() }; if ($out.Count -and $out[-1] -is [hashtable]) { @(ConvertTo-ArchivedRows $out[-1].Archives) } else { @() } }; RemoveArchive = { param($z) Remove-ArchiveZip ([string]$z) }; Log = { param($m) Write-AppLog ([string]$m) }; RestoreStart = { param($z, $d, $t, $n) Start-RestoreJob ([string]$z) ([string]$d) ([string]$t) ([long]$n) }; Reloaded = { $state.select = @(); if (-not $DryRun) { Save-State }; $script:presets = @(); if (Test-Path -LiteralPath $presetFile) { try { foreach ($x in (Get-Content -LiteralPath $presetFile -Raw | ConvertFrom-Json)) { if ($x) { $script:presets += $x } } } catch { } } }; GetLast = { @($state.last) }; StartupShown = { Add-StartupMark 'build window'; Write-StartupLog }; RemoteAudit = { param($owner, $pick) Show-RemoteAuditDialog $owner $pick $script:RemoteFn }; Diagnostics = { [System.Windows.Forms.Clipboard]::SetText((Get-DiagnosticsText)) }; OpenLog = { $lf = Join-Path $ConfigDir 'app.log'; if (-not (Test-Path -LiteralPath $lf)) { Set-Content -LiteralPath $lf -Value '' }; Start-Process -FilePath $lf }; StatusOn = $script:StatusOn; StatusNotify = ($cfg.statusNotify -ne $false); GetStatus = { Get-ClaudeStatusMap }; SetStatus = { param($v) Set-ConfigValue 'showStatus' ([bool]$v) }; SetStatusNotify = { param($v) Set-ConfigValue 'statusNotify' ([bool]$v) }; SpeakOn = ($cfg.speakStatus -eq $true); SpeakVoice = [string]$cfg.speakVoice; SetSpeak = { param($v) Set-ConfigValue 'speakStatus' ([bool]$v) }; SetVoice = { param($v) Set-ConfigValue 'speakVoice' ([string]$v) }; Greet = { param($voice) Invoke-Speak 'Yee-haw!' 'greet' ([string]$voice) }; Voices = { @(Get-SpeechVoices) }; Say = { param($text, $voice) Invoke-Speak ([string]$text) 'voice-test' ([string]$voice) }; Speak = { param($name, $state, $voice) Invoke-Speak (Get-StatusSpeechText ([string]$name) ([string]$state)) ([string]$name) ([string]$voice) }; PickVoice = { param($owner, $voices, $current, $say) Show-VoiceDialog $owner @($voices) ([string]$current) $say }; ForegroundTitle = { Initialize-WinApi; [WoWin]::Title([WoWin]::GetForegroundWindow()) }; SetTheme = { param($v) Set-ConfigValue 'theme' ([string]$v) }; SetZoom = { param($v) Set-ConfigValue 'zoom' ([int]$v) }; GetHidden = { @($script:Ignore | Where-Object { $_ }) }; SetHidden = { param($names) $script:Ignore = @($names | Where-Object { $_ }); Set-ConfigValue 'ignore' @($script:Ignore); $script:Ignore }; HideFolders = { param($names) $cur = @($script:Ignore | Where-Object { $_ }); foreach ($n in $names) { if ($cur -notcontains [string]$n) { $cur += [string]$n } }; $script:Ignore = $cur; Set-ConfigValue 'ignore' @($cur); $cur }; ShowText = { param($owner, $title, $text) Show-TextDialog $owner ([string]$title) ([string]$text) }; Bytes = { param($b) Format-Bytes ([double]$b) }; CleanupDays = [int]$cfg.cleanupDays; IsCandidate = { param($r, $d, $o) Test-CleanupCandidate $r ([int]$d) @($o) }; Cleanup = { param($owner, $pick, $mode, $open) Invoke-PickerCleanup $owner $pick ([string]$mode) @($open) }; About = { param($owner) Show-AboutDialog $owner }; LaunchOptions = { param($row, $owner) Invoke-PickerLaunchOptions $row $owner }; NewProject = { param($owner) Invoke-PickerNewProject $owner }; RenameProject = { param($row, $owner) Invoke-PickerRenameProject $row $owner }; ChooseRoot = { $p = @(Show-RootDialog { @(Find-ProjectRootCandidates) } 'Choose the folders that hold your projects.' @($Roots)); if ($p.Count) { Set-ProjectRoots $p; if (-not $rootGiven) { $script:Roots = @($p) } }; [bool]$p.Count } }
     $onIde = { param($paths) Invoke-OpenIde ([string[]]$paths) }
     # Refresh support: rescan the project folders (new/removed projects), then start Get-ProjectFacts for every project in a background
     # runspace and apply the finished result to the rows in place.
     $onFactsStart = {
-        param([bool]$SkipFacts = $false)   # true on the refresh right after start: git state and last activity were just read, only cost and archives are new
         $script:RefreshDirs = @(Get-ProjectDirs)
-        $fns = 'ConvertTo-RemoteWebUrl', 'Get-GitInfo', 'Get-GitFastInfo', 'Get-GitHeadSha', 'Get-LaCache', 'Initialize-LaCache', 'Save-LaCache', 'Get-LastActive', 'Get-ProjectFacts', 'Read-TranscriptUsage', 'Get-ProjectCostScan', 'Get-ArchiveZips'
+        $fns = 'ConvertTo-RemoteWebUrl', 'Get-GitInfo', 'Get-GitFastInfo', 'Get-GitHeadSha', 'Get-LaCache', 'Initialize-LaCache', 'Save-LaCache', 'Get-LastActive', 'Get-ProjectFacts', 'Get-ArchiveZips'
         $defs = ($fns | ForEach-Object { "function $_ {`n" + (Get-Item "function:$_").ScriptBlock.ToString() + "`n}" }) -join "`n"
-        $known = @{}; if ($script:CostOn) { foreach ($e in $script:CostLedger.files.GetEnumerator()) { $known[$e.Key] = [string]$e.Value.sig } }
-        $body = 'param($paths, $noise, $maxFiles, $maxDepth, $git, $costOn, $known, $home2, $arcFolders, $skip)' + "`n" + '$NoiseDirs = $noise; $MaxScanFiles = $maxFiles; $MaxScanDepth = $maxDepth' + "`n" + $defs + "`n" +
-            '$d = @($paths | ForEach-Object { [pscustomobject]@{ FullName = $_ } }); $facts = @{}; if (-not $skip) { $facts = Get-ProjectFacts $d $true $git }' + "`n" +
-            '$cost = @{}; if ($costOn) { foreach ($p in $paths) { $enc = $p -replace ''[^A-Za-z0-9]'', ''-''; $dir = Join-Path $home2 (''.claude\projects\'' + $enc); if (Test-Path -LiteralPath $dir) { try { $cost[$enc] = Get-ProjectCostScan $dir $known } catch { } } } }' + "`n" +
-            '$arch = @(); try { $arch = @(Get-ArchiveZips $arcFolders) } catch { }' + "`n" + '@{ Facts = $facts; Cost = $cost; Archives = $arch }'
+        $body = 'param($paths, $noise, $maxFiles, $maxDepth, $git, $arcFolders)' + "`n" + '$NoiseDirs = $noise; $MaxScanFiles = $maxFiles; $MaxScanDepth = $maxDepth' + "`n" + $defs + "`n" +
+            '$d = @($paths | ForEach-Object { [pscustomobject]@{ FullName = $_ } }); $facts = Get-ProjectFacts $d $true $git' + "`n" +
+
+            '$arch = @(); try { $arch = @(Get-ArchiveZips $arcFolders) } catch { }' + "`n" + '@{ Facts = $facts; Archives = $arch }'
         $ps = [powershell]::Create()
-        [void]$ps.AddScript($body).AddArgument([string[]]@($script:RefreshDirs | ForEach-Object { $_.FullName })).AddArgument($NoiseDirs).AddArgument($MaxScanFiles).AddArgument($MaxScanDepth).AddArgument([bool]$needGit).AddArgument([bool]$script:CostOn).AddArgument($known).AddArgument([string]$env:USERPROFILE).AddArgument([string[]]@(Get-ArchiveSearchFolders)).AddArgument($SkipFacts)
+        [void]$ps.AddScript($body).AddArgument([string[]]@($script:RefreshDirs | ForEach-Object { $_.FullName })).AddArgument($NoiseDirs).AddArgument($MaxScanFiles).AddArgument($MaxScanDepth).AddArgument([bool]$needGit).AddArgument([string[]]@(Get-ArchiveSearchFolders))
         @{ PS = $ps; Handle = $ps.BeginInvoke() }
     }
     $onFactsDone = {
@@ -847,10 +829,7 @@ if ($All) {
         try { $out = @($task.PS.EndInvoke($task.Handle)) } finally { $task.PS.Dispose() }
         if (-not $out.Count -or $out[-1] -isnot [hashtable]) { throw 'the background check returned nothing' }
         $res0 = $out[-1]; $f = $res0.Facts
-        if ($script:CostOn -and $res0.Cost.Count) {
-            foreach ($scan in $res0.Cost.Values) { Merge-CostScan $script:CostLedger $scan }
-            Save-CostLedger $script:CostLedger
-        }
+
         $added = 0; $removed = 0
         if ($rescanAllowed) {
             $cur = @($script:RefreshDirs)
@@ -881,7 +860,6 @@ if ($All) {
             $r.HasHistory = Test-ClaudeHistory $r.Path
             $r.HasPreset = [bool](Get-Preset $r.Name)
         }
-        foreach ($r in $rows) { Set-RowCost $r }
         # Zips this app made whose folder is gone (archives of folders that exist again are left out). They are display-only rows kept apart from $rows.
         $arch = @(ConvertTo-ArchivedRows $res0.Archives)
         @{ Added = $added; Removed = $removed; Skipped = (-not $rescanAllowed); Archived = $arch }

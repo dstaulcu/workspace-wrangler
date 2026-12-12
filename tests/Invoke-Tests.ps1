@@ -155,6 +155,26 @@ try {
     $za.Dispose(); $fs.Dispose()
     $r = Install-UpdateFromZip $evilZip $inst $cfgd '3.0.0' 'v4' ''
     Assert (-not $r.Ok -and $r.Message -match 'unsafe path' -and -not (Test-Path (Join-Path $work 'escape.txt'))) 'a zip with a ..\ entry is refused' $r.Message
+    Section 'the app keeps no cost data and never edits Claude Code settings'
+    $srcAll = ($codeFiles | ForEach-Object { [IO.File]::ReadAllText($_) }) -join "`n"
+    $gone = @('showCost', 'costs.json', 'model-prices', 'cleanupPeriodDays', 'Read-TranscriptUsage', 'Get-ProjectCostScan') | Where-Object { $srcAll.Contains($_) }
+    Assert ($gone.Count -eq 0) 'no source mentions the removed cost and Claude-settings-edit features' ($gone -join ', ')
+    Section 'spoken status announcements (speech engine stubbed: no sound)'
+    Import-Functions 'Get-StatusSpeechText', 'Resolve-SpeechVoice', 'Invoke-Speak'
+    Assert ((Get-StatusSpeechText 'page-distill' 'waiting') -eq 'page-distill needs you') 'a waiting project is announced as needs you'
+    Assert ((Get-StatusSpeechText 'page-distill' 'done') -eq 'page-distill is done') 'a finished project is announced as done'
+    Assert ((Get-StatusSpeechText 'page-distill' 'working') -eq '' -and (Get-StatusSpeechText 'x' 'ended') -eq '') 'other states are not announced'
+    Assert ((Resolve-SpeechVoice 'Microsoft Zira Desktop' @('Microsoft David Desktop', 'microsoft zira desktop')) -eq 'microsoft zira desktop') 'a saved voice is matched without regard to case'
+    Assert ((Resolve-SpeechVoice 'Gone Voice' @('Microsoft David Desktop')) -eq '' -and (Resolve-SpeechVoice '' @('a')) -eq '') 'a missing or unset voice falls back to the default'
+    $script:SpeakLog = New-Object System.Collections.ArrayList; $script:SpeakPrompts = @{}
+    $fake = New-Object psobject
+    $fake | Add-Member -MemberType ScriptMethod -Name SpeakAsync -Value { param($text) [void]$script:SpeakLog.Add("say:$text"); "prompt-$($script:SpeakLog.Count)" }
+    $fake | Add-Member -MemberType ScriptMethod -Name SpeakAsyncCancel -Value { param($p) [void]$script:SpeakLog.Add("cancel:$p") }
+    function Get-Speaker([string]$Voice) { $fake }
+    Invoke-Speak 'a needs you' 'a' ''; Invoke-Speak 'b is done' 'b' ''; Invoke-Speak 'a is done' 'a' ''
+    Assert (($script:SpeakLog -join ';') -eq 'say:a needs you;say:b is done;cancel:prompt-1;say:a is done') 'a newer phrase for the same project cancels the older one; other projects are untouched' ($script:SpeakLog -join ';')
+    Invoke-Speak '' 'a' ''
+    Assert ($script:SpeakLog.Count -eq 4) 'an empty phrase says nothing'
     Section 'every git call in the app ignores a repository-defined fsmonitor'
     $src = ($codeFiles | ForEach-Object { [IO.File]::ReadAllText($_) }) -join "`n"
     $bareGit = @([regex]::Matches($src, '(?m)^.*& git (?!-c core\.fsmonitor=false)(.*)$') | Where-Object { $_.Groups[1].Value -notmatch '^(check-ref-format|--version|init\b|clone\b)' -and $_.Value -notmatch '^\s*#' })
