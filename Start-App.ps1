@@ -63,7 +63,7 @@ param(
 )
 
 # ---------------------------------------------------------------- config / state
-$AppVersion = '2.1.0'   # bump on every release; the update check compares it with the latest GitHub release tag
+$AppVersion = '3.0.0'   # bump on every release; the update check compares it with the latest GitHub release tag
 $script:AppRoot = $PSScriptRoot   # the install folder; the functions in lib\ use it (their own $PSScriptRoot would be lib\)
 $script:StartClock = [System.Diagnostics.Stopwatch]::StartNew(); $script:StartMarks = New-Object System.Collections.ArrayList   # startup timing: Add-StartupMark / Write-StartupLog
 # Branding: every name, tagline and repository link the app shows comes from assets\brand.json, so a fork rebrands by editing that one file.
