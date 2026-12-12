@@ -4,6 +4,20 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## Unreleased
+Adds optional spoken status announcements, and removes the project cost feature and everything that existed only to support it (a breaking change).
+
+### Added
+- **Spoken status announcements.** Settings > Speak status changes (off by default) reads aloud, with the built-in Windows speech engine, when an open project needs you or is done, the same events as the notification, with or without it. It also says "Yee-haw!" when the picker opens. Settings > Voice... lets you pick an installed voice and try it. Config: `speakStatus` and `speakVoice`.
+
+### Removed
+- **The Cost column and Settings > Show project cost.** The app no longer reads Claude Code's session transcripts, keeps a cost ledger, or shows prices. `showCost`, `costs.json` and `model-prices.json` are gone; an old `showCost` setting or a leftover `costs.json` is simply ignored (delete the file if you like). `costUsd` is no longer in `-List` output.
+- **Settings > Claude Code data health... and the first-run "Keep Claude Code's session history?" question.** The app no longer changes `cleanupPeriodDays` in `~\.claude\settings.json`, so it never edits Claude Code's own settings.
+- `docs/data-flow.md` (it described only the cost data).
+
+### Unchanged
+- The Status column and notifications, the Delete safety check (which reads Claude Code's settings and plugin lists, not session data), and `claude --continue` detection.
+
 ## 2.1.0 - 2026-12-10
 Faster startup, safer updates and delete checks, and a list that opens on your real projects (archived zips are one click away).
 

@@ -143,6 +143,40 @@ function Show-HiddenFoldersDialog($OwnerForm, [string[]]$Names) {
     , $out
 }
 
+# Dialog: pick the voice that reads status changes aloud. $Voices = installed voice names; $Current = the saved choice ('' = system default).
+# $Say = { param($text, $voice) } speaks a phrase (the Test button). Returns $null on Cancel, else the chosen name ('' = system default).
+function Show-VoiceDialog($OwnerForm, [string[]]$Voices, [string]$Current, [scriptblock]$Say) {
+    $dlg = New-ThemedForm
+    $dlg.Text = 'Voice'; $dlg.ClientSize = New-Object System.Drawing.Size(420, 320)
+    $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.StartPosition = 'CenterParent'
+    $l = New-Object System.Windows.Forms.Label; $l.AutoSize = $false; $l.Location = New-Object System.Drawing.Point(12, 10); $l.Size = New-Object System.Drawing.Size(396, 34)
+    $l.Text = 'Choose the voice that reads "needs you" and "done" aloud. These are the voices installed on this computer.'
+    $lb = New-Object System.Windows.Forms.ListBox; $lb.Location = New-Object System.Drawing.Point(12, 48); $lb.Size = New-Object System.Drawing.Size(396, 210)
+    [void]$lb.Items.Add('System default')
+    foreach ($v in @($Voices)) { [void]$lb.Items.Add([string]$v) }
+    $ix = 0; if ($Current) { $k = [array]::IndexOf(@($lb.Items | ForEach-Object { [string]$_ }), $Current); if ($k -gt 0) { $ix = $k } }
+    $lb.SelectedIndex = $ix
+    $note = New-Object System.Windows.Forms.Label; $note.AutoSize = $false; $note.Location = New-Object System.Drawing.Point(12, 264); $note.Size = New-Object System.Drawing.Size(180, 40)
+    $note.ForeColor = [System.Drawing.SystemColors]::GrayText
+    if (-not @($Voices).Count) { $note.Text = 'No voices were found, so announcements cannot be spoken on this computer.' }
+    $test = New-Object System.Windows.Forms.Button; $test.Text = 'Test'; $test.Location = New-Object System.Drawing.Point(198, 282); $test.Size = New-Object System.Drawing.Size(70, 28)
+    $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'OK'; $ok.Location = New-Object System.Drawing.Point(278, 282); $ok.Size = New-Object System.Drawing.Size(60, 28)
+    $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.Location = New-Object System.Drawing.Point(348, 282); $cancel.Size = New-Object System.Drawing.Size(60, 28)
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.AcceptButton = $ok; $dlg.CancelButton = $cancel
+    $dlg.Controls.AddRange(@($l, $lb, $note, $test, $ok, $cancel))
+    $tip = New-ThemedToolTip
+    $tip.SetToolTip($test, 'Speak a sample phrase with the selected voice.')
+    $tip.SetToolTip($lb, 'The first entry uses whatever voice Windows has set as its default.')
+    $pick = { if ($lb.SelectedIndex -le 0) { '' } else { [string]$lb.SelectedItem } }.GetNewClosure()
+    $test.Add_Click({ if ($Say) { & $Say 'sample-project needs you' (& $pick) } }.GetNewClosure())
+    $ok.Add_Click({ $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.Close() }.GetNewClosure())
+    $res = $dlg.ShowDialog($OwnerForm); $out = $null
+    if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $out = & $pick }
+    $dlg.Dispose()
+    $out
+}
+
 # Read-only text in a themed window with a Copy button: for long messages, commands and listings that do not fit the picker's one-line status.
 function Show-TextDialog($OwnerForm, [string]$Title, [string]$Text, [string]$Intro = '') {
     $dlg = New-ThemedForm
@@ -873,115 +907,6 @@ function Show-AboutDialog($OwnerForm) {
     $dlg.Controls.AddRange(@($ver, $links, $close))
     [void]$dlg.ShowDialog($OwnerForm)
     $dlg.Dispose(); if ($art) { $art.Dispose() }
-}
-
-# ---------------------------------------------------------------- Claude Code data health (retention + telemetry)
-# Cost totals and any later usage review depend on Claude Code keeping its session files. It deletes transcripts older than
-# `cleanupPeriodDays` (default 30) at startup. This reads the settings (names and on/off only, never endpoint values) and can, after a
-# confirmation, set that one key.
-function Get-ClaudeDataHealth {
-    $h = @{ File = (Join-Path $env:USERPROFILE '.claude\settings.json'); Retention = $null; Telemetry = $false; Exporters = @(); PromptLogging = $false; Files = 0; Bytes = 0L; Oldest = $null }
-    $envNames = @{}
-    if (Test-Path -LiteralPath $h.File) {
-        try {
-            $j = Get-Content -LiteralPath $h.File -Raw | ConvertFrom-Json
-            if ($j.PSObject.Properties['cleanupPeriodDays']) { $h.Retention = [int]$j.cleanupPeriodDays }
-            if ($j.env) { foreach ($p in $j.env.PSObject.Properties) { $envNames[$p.Name] = [string]$p.Value } }
-        } catch { Write-AppLog "could not read Claude settings for the data health check: $_" }
-    }
-    foreach ($n in 'CLAUDE_CODE_ENABLE_TELEMETRY', 'OTEL_METRICS_EXPORTER', 'OTEL_LOGS_EXPORTER', 'OTEL_TRACES_EXPORTER', 'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_LOG_USER_PROMPTS') {
-        if (-not $envNames.ContainsKey($n)) { $v = [Environment]::GetEnvironmentVariable($n); if ($v) { $envNames[$n] = $v } }
-    }
-    $h.Telemetry = ($envNames['CLAUDE_CODE_ENABLE_TELEMETRY'] -eq '1')
-    $h.PromptLogging = ($envNames['OTEL_LOG_USER_PROMPTS'] -eq '1')
-    $h.Exporters = @($envNames.Keys | Where-Object { $_ -like 'OTEL_*' -and $_ -ne 'OTEL_LOG_USER_PROMPTS' } | Sort-Object)
-    $proj = Join-Path $env:USERPROFILE '.claude\projects'
-    if (Test-Path -LiteralPath $proj) {
-        foreach ($f in Get-ChildItem -LiteralPath $proj -Recurse -Filter *.jsonl -File -ErrorAction SilentlyContinue) {
-            $h.Files++; $h.Bytes += $f.Length
-            if (-not $h.Oldest -or $f.LastWriteTime -lt $h.Oldest) { $h.Oldest = $f.LastWriteTime }
-        }
-    }
-    $h
-}
-
-function Get-ClaudeDataHealthText($h) {
-    $ret = $(if ($null -eq $h.Retention) { '30 days (Claude Code default; not set in settings.json)' } else { "$($h.Retention) days (set in settings.json)" })
-    $old = $(if ($h.Oldest) { "oldest from $($h.Oldest.ToString('yyyy-MM-dd')) ($([int]((Get-Date) - $h.Oldest).TotalDays) days ago)" } else { 'none found' })
-    $tele = $(if ($h.Telemetry) { 'on' } else { 'off' })
-    $ex = $(if ($h.Exporters.Count) { $h.Exporters -join ', ' } else { '(none)' })
-    $pl = $(if ($h.PromptLogging) { 'ON: prompt text is sent to the telemetry endpoint' } else { 'off' })
-    $rec = $(if ($null -eq $h.Retention -or $h.Retention -lt 90) { "Recommendation: raise it, e.g. to 90 days, so cost history and any later review of how you use Claude Code keep their data (the button below makes that one change after asking)." } else { 'Retention is long enough for cost history and later review.' })
-    @(
-        'CLAUDE CODE SESSION HISTORY',
-        "  Kept for: $ret",
-        "  On disk now: $($h.Files) transcript files, $([math]::Round($h.Bytes / 1MB, 1)) MB; $old",
-        '',
-        "Claude Code deletes transcripts older than this each time it starts. The $AppShortName keeps its own cost totals, so those survive, but anything that reviews what you actually did (prompts, tools, subagents) needs the files themselves.",
-        $rec,
-        '',
-        'TELEMETRY (OpenTelemetry)',
-        "  Enabled: $tele     Exporter settings present: $ex",
-        "  Prompt text logging: $pl",
-        '  This app never changes telemetry. See https://code.claude.com/docs/en/monitoring-usage',
-        '',
-        'Note: transcripts are plain text and can contain secrets that tools printed (for example from .env files).'
-    ) -join "`r`n"
-}
-
-# Sets cleanupPeriodDays in ~\.claude\settings.json: backup first, edit only that key as text (everything else stays byte for byte), verify, else restore.
-function Set-ClaudeRetention([int]$Days) {
-    $f = Join-Path $env:USERPROFILE '.claude\settings.json'
-    try {
-        $dir = Split-Path -Parent $f; if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-        if (-not (Test-Path -LiteralPath $f)) { Set-Content -LiteralPath $f -Value "{`r`n  `"cleanupPeriodDays`": $Days`r`n}" -Encoding UTF8; return [pscustomobject]@{ Ok = $true; Message = "Created $f with cleanupPeriodDays = $Days." } }
-        $txt = [IO.File]::ReadAllText($f); $bak = "$f.bak"; Copy-Item -LiteralPath $f -Destination $bak -Force
-        if ($txt -match '"cleanupPeriodDays"\s*:\s*\d+') { $new = [regex]::Replace($txt, '("cleanupPeriodDays"\s*:\s*)\d+', ('${1}' + $Days), 1) }
-        else {
-            $m = [regex]::Match($txt, '\{'); if (-not $m.Success) { return [pscustomobject]@{ Ok = $false; Message = 'settings.json does not look like a JSON object; nothing changed.' } }
-            $rest = $txt.Substring($m.Index + 1); $comma = $(if ($rest -match '^\s*"') { ',' } else { '' })
-            $new = $txt.Substring(0, $m.Index + 1) + "`r`n  `"cleanupPeriodDays`": $Days$comma" + $rest
-        }
-        [IO.File]::WriteAllText($f, $new, (New-Object System.Text.UTF8Encoding($false)))
-        $ok = $false; try { $ok = ([int]((Get-Content -LiteralPath $f -Raw | ConvertFrom-Json).cleanupPeriodDays) -eq $Days) } catch { Write-AppLog "could not read Claude settings: $_" }
-        if (-not $ok) { Copy-Item -LiteralPath $bak -Destination $f -Force; return [pscustomobject]@{ Ok = $false; Message = 'The edited file did not validate; the original was restored.' } }
-        [pscustomobject]@{ Ok = $true; Message = "Set cleanupPeriodDays = $Days (backup: $bak)." }
-    } catch { [pscustomobject]@{ Ok = $false; Message = "Could not change settings.json: $_" } }
-}
-
-function Show-DataHealthDialog($OwnerForm) {
-    Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
-    $dlg = New-ThemedForm
-    $dlg.Text = 'Claude Code data health'; $dlg.ClientSize = New-Object System.Drawing.Size(640, 430)
-    $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.StartPosition = 'CenterParent'
-    $box = New-Object System.Windows.Forms.TextBox
-    $box.Multiline = $true; $box.ReadOnly = $true; $box.ScrollBars = 'Vertical'; $box.Location = New-Object System.Drawing.Point(12, 12); $box.Size = New-Object System.Drawing.Size(616, 360); $box.BackColor = [System.Drawing.SystemColors]::Window
-    $bSet = New-Object System.Windows.Forms.Button; $bSet.Text = 'Set retention to 90 days...'; $bSet.Location = New-Object System.Drawing.Point(12, 384); $bSet.Size = New-Object System.Drawing.Size(190, 28)
-    $bCopy = New-Object System.Windows.Forms.Button; $bCopy.Text = 'Copy snippet'; $bCopy.Location = New-Object System.Drawing.Point(210, 384); $bCopy.Size = New-Object System.Drawing.Size(100, 28)
-    $bOpen = New-Object System.Windows.Forms.Button; $bOpen.Text = 'Open settings.json'; $bOpen.Location = New-Object System.Drawing.Point(318, 384); $bOpen.Size = New-Object System.Drawing.Size(130, 28)
-    $bClose = New-Object System.Windows.Forms.Button; $bClose.Text = 'Close'; $bClose.Location = New-Object System.Drawing.Point(538, 384); $bClose.Size = New-Object System.Drawing.Size(90, 28)
-    $bClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $dlg.CancelButton = $bClose
-    $dlg.Controls.AddRange(@($box, $bSet, $bCopy, $bOpen, $bClose))
-    $tip = New-ThemedToolTip
-    $tip.SetToolTip($bSet, 'Adds "cleanupPeriodDays": 90 to ~\.claude\settings.json after asking, keeping a settings.json.bak backup. Nothing else is changed.')
-    $tip.SetToolTip($bCopy, 'Copy the one-line setting to paste into settings.json yourself.')
-    $refresh = {
-        $h = Get-ClaudeDataHealth; $box.Text = Get-ClaudeDataHealthText $h
-        $bSet.Enabled = ($null -eq $h.Retention -or $h.Retention -lt 90)
-    }.GetNewClosure()
-    & $refresh
-    $bCopy.Add_Click({ try { [System.Windows.Forms.Clipboard]::SetText('"cleanupPeriodDays": 90') } catch { } }.GetNewClosure())
-    $bOpen.Add_Click({ $f = Join-Path $env:USERPROFILE '.claude\settings.json'; try { if (Test-Path -LiteralPath $f) { Start-Process -FilePath $f } else { Start-Process explorer.exe -ArgumentList (Split-Path -Parent $f) } } catch { } }.GetNewClosure())
-    $bSet.Add_Click({
-        $f = Join-Path $env:USERPROFILE '.claude\settings.json'
-        $q = "Change one setting in Claude Code's settings?`n`nFile: $f`nChange: set cleanupPeriodDays to 90 (keep session history for about 3 months instead of deleting it after the current period).`n`nA backup is saved as settings.json.bak first and nothing else in the file is touched."
-        if ([System.Windows.Forms.MessageBox]::Show($dlg, $q, 'Set Claude Code retention', 'YesNo', 'Question') -ne [System.Windows.Forms.DialogResult]::Yes) { return }
-        $r = Set-ClaudeRetention 90
-        [void][System.Windows.Forms.MessageBox]::Show($dlg, $r.Message, 'Claude Code data health')
-        & $refresh
-    }.GetNewClosure())
-    [void]$dlg.ShowDialog($OwnerForm)
-    $dlg.Dispose()
 }
 
 # Dialog: name for a new project (+ git init / README / open in IDE). Returns $null or { Name, GitInit, Readme, OpenIde }.

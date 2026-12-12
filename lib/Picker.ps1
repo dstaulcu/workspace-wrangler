@@ -161,11 +161,9 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     foreach ($col in @(@('Project', 200), @('Open', 45), @('Last active', 85), @('When', 115), @('Path', 230), @('Branch', 110), @('State', 55), @('Remote', 160))) {
         [void]$lv.Columns.Add($col[0], $col[1])
     }
-    # Optional Cost column (index 8, after Remote so every other column index is unchanged).
-    $ctx.CostOn = [bool]($Actions -and $Actions.CostOn)
-    if ($ctx.CostOn) { [void]$lv.Columns.Add('Cost', 80); $lv.Columns[8].TextAlign = 'Right' }
-    # Optional Status column (last, after Cost if that is on): what Claude in an open project is doing. StatusCol is -1 when off.
+    # Optional Status column (last, after Remote): what Claude in an open project is doing. StatusCol is -1 when off.
     $ctx.StatusOn = [bool]($Actions -and $Actions.StatusOn); $ctx.StatusNotify = [bool]($Actions -and $Actions.StatusNotify)
+    $ctx.SpeakOn = [bool]($Actions -and $Actions.SpeakOn); $ctx.SpeakVoice = $(if ($Actions) { [string]$Actions.SpeakVoice } else { '' })   # speakStatus / speakVoice: read the same events aloud
     $ctx.Status = @{}; $ctx.StatusCol = -1; $ctx.StatusSig = $null; $ctx.RunningAt = Get-Date
     # Shown values: the live states, plus how the last session of a project that is no longer open ended (see $stOf in $fill):
     # exited (Claude was exited normally), closed (window closed between turns), cutoff (a turn was cut short).
@@ -195,7 +193,6 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         "Remote: the project's git remote (origin preferred) on any host - owner/repo for GitHub, host/path otherwise. Click it to open the repository in your browser.`nBlank if the project has no remote."
     )
     $ctx.RemoteCol = 7
-    if ($ctx.CostOn) { $colHelp += "Cost: estimated API-equivalent cost of this project's Claude Code sessions so far (from Claude Code's local session files).`nHover a value for the breakdown. '~' = some models are not in the price table yet." }
     if ($ctx.StatusOn) { $colHelp += "Status: what Claude is doing in an open project: 'working', 'needs you' (waiting for a permission, an answer or a plan approval) or 'done' (finished its turn).`nFor a project that is no longer open, how its last session ended: 'exited' (Claude was exited normally), 'closed' (its window was closed between turns) or 'ended mid-turn' (Claude was still working or waiting, so check its last turn).`nReported by Claude Code hooks in sessions launched from here since Status was turned on. Hover a value for details." }
     $tip = New-ThemedToolTip
     $ctx.TipCol = -1
@@ -220,7 +217,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $overLink = $false
         if ($hit.Item -and $hit.SubItem -and $hit.Item.SubItems.IndexOf($hit.SubItem) -eq $ctx.RemoteCol -and $ctx.Remote.ContainsKey([string]$hit.Item.Tag)) { $overLink = $true }
         if ($overLink) { $lv.Cursor = [System.Windows.Forms.Cursors]::Hand } else { $lv.Cursor = [System.Windows.Forms.Cursors]::Default }
-        # Cell tooltips: Cost breakdown (column 8) and the main/master branch hint (column 5).
+        # Cell tooltips: the main/master branch hint (column 5).
         $col = -1; if ($hit.Item -and $hit.SubItem) { $col = $hit.Item.SubItems.IndexOf($hit.SubItem) }
         $tipText = ''; $cp = ''
         if ($hit.Item -and $ctx.StatusOn -and $col -eq $ctx.StatusCol) {
@@ -238,10 +235,10 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
                 } else { $tipText = $hit.SubItem.Text + ' since ' + $s0.Time.ToString('HH:mm'); if ($s0.Detail) { $tipText += "`n" + $s0.Detail } }
             }
         }
-        elseif ($hit.Item -and (($ctx.CostOn -and $col -eq 8) -or $col -eq 5)) {
+        elseif ($hit.Item -and $col -eq 5) {
             $cp = [string]$hit.Item.Tag + '|' + $col
             $r0 = $Rows | Where-Object { $_.Path -eq [string]$hit.Item.Tag } | Select-Object -First 1
-            if ($r0) { if ($col -eq 8) { $tipText = [string]$r0.CostTip } else { $tipText = [string]$r0.BranchHint } }
+            if ($r0) { $tipText = [string]$r0.BranchHint }
         }
         if ($tipText) {
             if ($ctx.TipCell -ne $cp) { $ctx.TipCell = $cp; $tip.Show($tipText, $lv, ($e.X + 14), ($e.Y + 22), 20000) }
@@ -451,7 +448,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
                 5 { { [string]$_.Branch } }
                 6 { { if ($_.Dirty -eq $true) { 0 } elseif ($_.Dirty -eq $false) { 1 } else { 2 } } }
                 7 { { [string]$_.RemoteUrl } }
-                default { { if ($null -eq $_.CostUsd) { -1 } else { [double]$_.CostUsd } } }
+                default { { $_.Name } }
             }
             $list = @($list | Sort-Object -Property $key -Descending:([bool]$ctx.SortDesc))
         }
@@ -471,7 +468,6 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
             $gh = ''
             if ($r.RemoteUrl) { $gh = ($r.RemoteUrl -replace '^https://', '') -replace '^github\.com/', '' }
             [void]$it.SubItems.Add($r.Path); [void]$it.SubItems.Add([string]$r.Branch); [void]$it.SubItems.Add($st); [void]$it.SubItems.Add($gh)
-            if ($ctx.CostOn) { [void]$it.SubItems.Add([string]$r.CostText) }
             if ($ctx.StatusOn) { [void]$it.SubItems.Add((& $ctx.StatusText $stNow)) }
             $it.Tag = $r.Path
             # Per-cell styling so the Remote cell can look like a link; the green "open" tint is applied to every cell.
@@ -558,7 +554,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
                     $top = $null; if ($lv.TopItem) { $top = [string]$lv.TopItem.Tag }
                     & $fill
                     if ($top) { foreach ($i in $lv.Items) { if ([string]$i.Tag -eq $top) { $lv.TopItem = $i; break } } }
-                    if (-not $first -and $ctx.StatusNotify) {
+                    if (-not $first -and ($ctx.StatusNotify -or $ctx.SpeakOn)) {
                         foreach ($k in $now.Keys) {
                             $n1 = $now[$k]; $o1 = $old[$k]
                             if ($n1.State -ne 'waiting' -and $n1.State -ne 'done') { continue }
@@ -571,7 +567,8 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
                             $ctx.NotifyName = $row.Name
                             if ($n1.State -eq 'waiting') { $title = "$($row.Name) needs you"; $body = $n1.Detail; if (-not $body) { $body = 'Claude is waiting for you.' } }
                             else { $title = "$($row.Name) is done"; $body = 'Claude finished its turn.' }
-                            $notify.ShowBalloonTip(8000, $title, ($body + ' Click to switch to it.'), [System.Windows.Forms.ToolTipIcon]::Info)
+                            if ($ctx.StatusNotify) { $notify.ShowBalloonTip(8000, $title, ($body + ' Click to switch to it.'), [System.Windows.Forms.ToolTipIcon]::Info) }
+                            if ($ctx.SpeakOn -and $Actions.Speak) { try { & $Actions.Speak $row.Name ([string]$n1.State) $ctx.SpeakVoice } catch { Write-AppLog "speech failed: $_" } }
                         }
                     }
                 }
@@ -623,7 +620,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $lv.Add_ColumnClick({
         param($s, $e)
         $c = [int]$e.Column
-        if ($ctx.SortCol -eq $c) { $ctx.SortDesc = -not $ctx.SortDesc } else { $ctx.SortCol = $c; $ctx.SortDesc = ($c -in 1, 2, 3) -or ($ctx.CostOn -and $c -eq 8) -or ($ctx.StatusOn -and $c -eq $ctx.StatusCol) }
+        if ($ctx.SortCol -eq $c) { $ctx.SortDesc = -not $ctx.SortDesc } else { $ctx.SortCol = $c; $ctx.SortDesc = ($c -in 1, 2, 3) -or ($ctx.StatusOn -and $c -eq $ctx.StatusCol) }
         for ($i = 0; $i -lt $lv.Columns.Count; $i++) {
             $mark = ''; if ($i -eq $c) { $mark = $(if ($ctx.SortDesc) { ' ' + [char]0x25BC } else { ' ' + [char]0x25B2 }) }
             $lv.Columns[$i].Text = $colNames[$i] + $mark
@@ -664,8 +661,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         foreach ($k in @($ctx.Remote.Keys)) { if (-not $live.ContainsKey([string]$k)) { [void]$ctx.Remote.Remove($k) } }
         & $fill
         $extra = ''; if ($res -and ($res.Added -or $res.Removed)) { $extra = " ($($res.Added) new, $($res.Removed) gone)" } elseif ($res -and $res.Skipped) { $extra = ' (folders not rescanned: the list was narrowed by a command-line switch)' }
-        $costNote = ''; if ($ctx.CostOn) { $sum = 0.0; $n = 0; foreach ($r in $Rows) { if ($null -ne $r.CostUsd) { $sum += [double]$r.CostUsd; $n++ } }; $costNote = ' Cost so far: $' + $sum.ToString('N2') + " across $n project(s)." }
-        $status.Text = ('{0} open project(s); {1} project(s) refreshed{2}.' -f $ctx.Running.Count, @($Rows).Count, $extra) + $costNote
+        $status.Text = ('{0} open project(s); {1} project(s) refreshed{2}.' -f $ctx.Running.Count, @($Rows).Count, $extra)
         if ($ctx.SelectAfter.Count) { & $setSelection @($ctx.SelectAfter | Where-Object { $live.ContainsKey([string]$_) }); if (-not $ctx.RefreshAgain) { $ctx.SelectAfter = @() } }   # a queued refresh will see folders this one missed   # e.g. the project New project just made
         if ($ctx.AfterNote -and -not $ctx.RefreshAgain) { $status.Text = $ctx.AfterNote + ' ' + $status.Text; $ctx.AfterNote = '' }
         if ($ctx.RefreshAgain) { $ctx.RefreshAgain = $false; & $ctx.DoRefresh }
@@ -674,8 +670,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         & $refresh
         if ($ctx.FactsTask) { $ctx.RefreshAgain = $true; return }   # one is running: run another as soon as it ends (the list may have changed since it looked)
         $task = $null
-        $skipFacts = [bool]$ctx.SkipFacts; $ctx.SkipFacts = $false
-        try { if ($OnFactsStart) { $task = & $OnFactsStart $skipFacts } } catch { $status.Text = "Could not refresh: $($_.Exception.Message)"; return }
+        try { if ($OnFactsStart) { $task = & $OnFactsStart } } catch { $status.Text = "Could not refresh: $($_.Exception.Message)"; return }
         if ($task) {
             $ctx.FactsTask = $task; $btnRefresh.Enabled = $false
             $status.Text = 'Refreshing projects...'; $factsTimer.Start()
@@ -1077,11 +1072,11 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miAudit = $menu.Items.Add('Disk usage audit (size, file count, archive)...')
     $miRemote = $menu.Items.Add('Remote audit (open pull requests and issues)...')
     $miLog = $menu.Items.Add('Changelog (what changed in each version)')
-    $miCost = $menu.Items.Add('Show project cost'); $miCost.CheckOnClick = $false
     $miStatus = $menu.Items.Add('Show Claude status (working / needs you / done)'); $miStatus.CheckOnClick = $false
     $miNotify = $menu.Items.Add('Notify when a project needs you'); $miNotify.CheckOnClick = $false
+    $miSpeak = $menu.Items.Add('Speak status changes'); $miSpeak.CheckOnClick = $false
+    $miVoice = $menu.Items.Add('Voice...')
     $miTheme = New-Object System.Windows.Forms.ToolStripMenuItem 'Theme'; [void]$menu.Items.Add($miTheme)
-    $miHealth = $menu.Items.Add('Claude Code data health...')
     $miDiag = $menu.Items.Add('Copy diagnostics (for an issue report)')
     $miLogOpen = $menu.Items.Add('Open the log')
     $miAbout = $menu.Items.Add("About $AppName...")
@@ -1125,9 +1120,6 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $p = & $Actions.ChooseRoot
         if ($p) { & $reloadInPlace 'Project folders changed.' }
     }.GetNewClosure())
-    $miCost.Checked = $ctx.CostOn
-    $miCost.ToolTipText = "Add a Cost column: each project's estimated Claude Code cost, from Claude Code's local session files (read-only; the picker restarts)."
-    $miCost.Add_Click({ if ($Actions -and $Actions.SetCost) { & $Actions.SetCost (-not $ctx.CostOn); & $Update.Restart; $form.Close() } }.GetNewClosure())
     # Settings > Show Claude status: on by default; turning it on asks first. It only affects Claude sessions launched from here from now on.
     $miStatus.Checked = $ctx.StatusOn
     $miStatus.ToolTipText = "Add a Status column: whether Claude in each open project is working, needs you (a permission, question or plan to approve) or is done. Sessions launched from here load Claude Code hooks from a file in this app's settings folder; your Claude Code settings are not changed (the picker restarts)."
@@ -1145,6 +1137,25 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $ctx.StatusNotify = -not $ctx.StatusNotify; $miNotify.Checked = $ctx.StatusNotify
         if ($Actions -and $Actions.SetStatusNotify) { & $Actions.SetStatusNotify $ctx.StatusNotify }
         $status.Text = $(if ($ctx.StatusNotify) { 'Notifications on: you will hear when a project needs you or is done.' } else { 'Notifications off. The Status column still updates.' })
+    }.GetNewClosure())
+    # Settings > Speak status changes / Voice...: the same needs-you and done events, read aloud with the Windows speech engine (off by default).
+    $miSpeak.Checked = ($ctx.StatusOn -and $ctx.SpeakOn); $miSpeak.Enabled = $ctx.StatusOn
+    $miSpeak.ToolTipText = 'With Show Claude status on: say aloud when an open project needs you or is done (not for the one whose terminal is in front). Works with or without the notification.'
+    $miSpeak.Add_Click({
+        $ctx.SpeakOn = -not $ctx.SpeakOn; $miSpeak.Checked = $ctx.SpeakOn
+        if ($Actions -and $Actions.SetSpeak) { & $Actions.SetSpeak $ctx.SpeakOn }
+        $status.Text = $(if ($ctx.SpeakOn) { 'Speaking on: you will hear when a project needs you or is done.' } else { 'Speaking off.' })
+    }.GetNewClosure())
+    $miVoice.ToolTipText = 'Choose which installed voice reads the announcements, and try it out.'
+    $miVoice.Add_Click({
+        if (-not $Actions -or -not $Actions.PickVoice) { return }
+        $voices = @(& $Actions.Voices)
+        $pick = & $Actions.PickVoice $form $voices $ctx.SpeakVoice $Actions.Say
+        if ($null -ne $pick) {
+            $ctx.SpeakVoice = [string]$pick
+            if ($Actions.SetVoice) { & $Actions.SetVoice $ctx.SpeakVoice }
+            $status.Text = $(if ($ctx.SpeakVoice) { 'Voice: ' + $ctx.SpeakVoice + '.' } else { 'Voice: the Windows default.' })
+        }
     }.GetNewClosure())
     # Settings > Theme: Match Windows / Light / Dark. Applies at once (no restart) and is saved as "theme" in config.json.
     $miTheme.ToolTipText = 'Light or dark windows. Match Windows follows Settings > Personalization > Colors > app mode and switches when you change it there.'
@@ -1189,8 +1200,6 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $form.Add_FormClosed({ [WoTheme]::remove_Changed($onZoomChanged); [WoTheme]::remove_ZoomStepped($onZoomStepped); [WoTheme]::remove_Changed($onThemeChanged) }.GetNewClosure())
         $form.Add_Shown({ $onZoomChanged.Invoke($null, $null) }.GetNewClosure())   # menus follow the starting zoom too (the form is scaled on Load)
     }
-    $miHealth.ToolTipText = 'Check whether Claude Code keeps its session history long enough for cost and usage review, and what telemetry is on.'
-    $miHealth.Add_Click({ if ($Actions -and $Actions.Health) { & $Actions.Health $form } }.GetNewClosure())
     $miDiag.ToolTipText = 'Copy versions and the recent log (user name and home folder masked) to the clipboard, ready to paste into a GitHub issue.'
     $miDiag.Add_Click({ try { & $Actions.Diagnostics; $status.Text = 'Diagnostics copied to the clipboard.' } catch { $status.Text = "Could not copy diagnostics: $_" } }.GetNewClosure())
     $miLogOpen.Add_Click({ try { & $Actions.OpenLog } catch { $status.Text = "Could not open the log: $_" } }.GetNewClosure())
@@ -1244,25 +1253,12 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     & $fill
     $form.Add_Shown({
         if ($Actions -and $Actions.StartupShown) { & $Actions.StartupShown }
+        if ($ctx.SpeakOn -and $Actions -and $Actions.Greet) { try { & $Actions.Greet $ctx.SpeakVoice } catch { Write-AppLog "speech failed: $_" } }   # a tip of the hat on startup
         $form.TopMost = $true; $form.Activate(); $form.TopMost = $false
         $filterBox.Focus(); & $refresh
         $nLast = @(& $ctx.LastRows).Count
         if ($nLast -and $ctx.Sel.Count -eq 0) { $status.Text += " Right-click the list for Reopen last session ($nLast project(s))." }
-        # Session history: ask once whether Claude Code should keep its session files (cost totals and later reviews read them).
-        # Cost itself stays off until switched on under Settings > Show project cost.
-        if ($Actions -and $Actions.HistoryAsk) {
-            if (& $Actions.HistoryNeeded) {
-                $q = "Keep Claude Code's session history?`n`nClaude Code deletes its session files (the record of each conversation, its token use and tool calls) after 30 days unless told otherwise. Features like cost totals and later reviews of how you work read those files.`n`nSet it to keep them for 90 days? This changes one line, cleanupPeriodDays, in ~\.claude\settings.json, saves a backup copy first and touches nothing else. Nothing is sent anywhere.`n`nYou can change this later under Settings > Claude Code data health."
-                $ans = [System.Windows.Forms.MessageBox]::Show($form, $q, 'Keep Claude Code session history?', 'YesNo', 'Question')
-                if ($ans -eq [System.Windows.Forms.DialogResult]::Yes) {
-                    $r = & $Actions.SetRetention
-                    $status.Text = [string]$r.Message
-                    & $Actions.HistoryDone 'yes'
-                } else { & $Actions.HistoryDone 'no' }
-            } else { & $Actions.HistoryDone 'already-long' }
-        }
-        if ($ctx.CostOn) { $ctx.SkipFacts = $true; $btnRefresh.PerformClick() }   # cost and archives only: the git facts were read moments ago
-        elseif ($Actions -and $Actions.ArchivesStart) {
+        if ($Actions -and $Actions.ArchivesStart) {
             # Find archived zips in the background (cheap: names first, then one entry per candidate zip) without redoing the git scan.
             try { $ctx.ArcTask = & $Actions.ArchivesStart; $arcTimer.Start() } catch { Write-AppLog "archive scan did not start: $_" }
         }
@@ -1441,7 +1437,7 @@ function Invoke-RenameProject($Row, [string]$NewName, [string]$Note = '') {
     $enc = { param($p) $p -replace '[^A-Za-z0-9]', '-' }
     $oldH = Join-Path $env:USERPROFILE ".claude\projects\$(& $enc $old)"; $newH = Join-Path $env:USERPROFILE ".claude\projects\$(& $enc $new)"
     if ((Test-Path -LiteralPath $oldH) -and -not (Test-Path -LiteralPath $newH)) {
-        try { Move-Item -LiteralPath $oldH -Destination $newH -ErrorAction Stop; $notes += 'moved its Claude history'; try { Move-CostLedgerDir (& $enc $old) (& $enc $new) } catch { } } catch { $notes += "could not move its Claude history ($_)" }
+        try { Move-Item -LiteralPath $oldH -Destination $newH -ErrorAction Stop; $notes += 'moved its Claude history' } catch { $notes += "could not move its Claude history ($_)" }
     }
     $pf = Join-Path $ConfigDir 'presets.json'
     if (Test-Path -LiteralPath $pf) {

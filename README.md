@@ -80,25 +80,9 @@ For a fresh Claude conversation use right-click > **Launch > Claude session**, o
 - **A cue when the two sides disagree.** If this clone is on `main` but remembers origin's default as `master` (or the reverse), the Branch cell turns orange and its hover explains which command fixes it. It reads a local ref only, so it costs no network call.
 - **Creating a remote from a `master` branch** warns that `master` becomes the host's default branch.
 
-## Project cost (optional)
-
-Cost is off by default; turn it on under **Settings > Show project cost**. Then a **Cost** column appears with each project's estimated API-equivalent Claude Code cost; hover a value for sessions, the last 7 and 30 days and the cost by model. It is computed from the session files Claude Code keeps under `~\.claude\projects` (read-only, local, nothing is sent; subagents included). The Wrangler keeps only token counts and model names in its own `costs.json`, so totals survive Claude Code deleting old sessions. Prices are list prices from `assets/model-prices.json` (add or change models in `~\.config\workspace-wrangler\model-prices.json`); a `~` before an amount means some models are not in the table yet. It is an estimate of what the tokens would cost at API prices, not what a subscription plan bills. Turn it on or off under **Settings > Show project cost**.
-
-```mermaid
-flowchart LR
-  T["Claude Code session files<br/>~/.claude/projects"] -->|"read-only"| S["Wrangler scanner"]
-  S --> L[("costs.json<br/>token counts per day and model")]
-  L --> C["Cost column"]
-  T -.->|"deleted after cleanupPeriodDays"| X["gone"]
-```
-
-The ledger is a small aggregate, so the raw files are only needed until they have been scanned once. [How it works, what is kept and dropped, and what that means for retention](docs/data-flow.md).
-
-**Settings > Claude Code data health...** shows how long Claude Code keeps its session history (default 30 days, then it deletes them) and whether telemetry is on (names only, never endpoints). It explains what each retention length means for cost, resuming old sessions and any future usage review (see the [data flow](docs/data-flow.md)), and, only after you confirm and with a `settings.json.bak` backup, can set that one key. It never changes telemetry.
-
 ## Claude status
 
-The **Status** column is on by default (turn it off under **Settings > Show Claude status**). It says what Claude is doing in each open project: **working**, **needs you** (waiting for a permission, an answer or a plan approval, shown in bold orange) or **done** (finished its turn). Hover a value for when it changed and what Claude is waiting for, pick **Needs you (Claude)** in the state dropdown to see only those, and click the column header to sort the waiting ones to the top. Once a project is no longer open, the column says how its last Claude session ended: **exited** (you exited Claude normally), **closed** (the window was closed between turns, so nothing was in progress) or **ended mid-turn** (in orange: Claude was still working or waiting when the session stopped, for example because the window was closed or the process was killed, so check its last turn before you continue it). Hover it for when it ended, and pick **Ended mid-turn (Claude)** in the state dropdown to see only those. While the picker is open (it can be minimized), a Windows notification tells you when a project needs you or is done, unless its terminal is already in front; click the notification to jump to that project's Claude tab. **Settings > Notify when a project needs you** turns just the notifications off.
+The **Status** column is on by default (turn it off under **Settings > Show Claude status**). It says what Claude is doing in each open project: **working**, **needs you** (waiting for a permission, an answer or a plan approval, shown in bold orange) or **done** (finished its turn). Hover a value for when it changed and what Claude is waiting for, pick **Needs you (Claude)** in the state dropdown to see only those, and click the column header to sort the waiting ones to the top. Once a project is no longer open, the column says how its last Claude session ended: **exited** (you exited Claude normally), **closed** (the window was closed between turns, so nothing was in progress) or **ended mid-turn** (in orange: Claude was still working or waiting when the session stopped, for example because the window was closed or the process was killed, so check its last turn before you continue it). Hover it for when it ended, and pick **Ended mid-turn (Claude)** in the state dropdown to see only those. While the picker is open (it can be minimized), a Windows notification tells you when a project needs you or is done, unless its terminal is already in front; click the notification to jump to that project's Claude tab. **Settings > Notify when a project needs you** turns just the notifications off. **Settings > Speak status changes** (off by default) reads the same events aloud with the built-in Windows speech engine, with or without the notification (and says "Yee-haw!" when the picker opens), and **Settings > Voice...** picks one of the voices installed on your computer and lets you try it.
 
 How it works: Claude sessions the Wrangler launches start with `claude --settings` pointing at a small hooks file in the Wrangler's own settings folder, so Claude Code calls `Write-ClaudeStatus.ps1` when a session starts, when you send a prompt, when it asks for something, when it finishes and when the session ends. That script writes a tiny status file per project next to your other Wrangler settings. Your own Claude Code settings are not changed, nothing is sent anywhere, and projects that were already open start reporting the next time you launch them. The idea comes from [Herdr](https://herdr.dev), which marks every agent as working, blocked or done.
 
@@ -166,7 +150,7 @@ Settings live outside the install folder, in `~\.config\workspace-wrangler\`, so
 |---|---|---|
 | `roots` / `root` | asked on first run (`C:\code` if unset) | The folders whose subfolders are your projects |
 | `showStatus`, `statusNotify` | **on**, **on** | The Status column and the "needs you / done" notifications |
-| `showCost` | **off** | The estimated Claude Code cost column (turn on under Settings) |
+| `speakStatus`, `speakVoice` | **off**, default voice | Optional spoken "needs you / done" announcements (Settings > Speak status changes, Voice...) |
 | `checkForUpdates` | **on** | Look for a newer release at startup, at most every `updateCheckHours` (24) |
 | `cleanupDays`, `cleanupParallel` | 90, 3 | Idle days before a project is offered for deleting its local copy (0 = any age; the Free up space window's "Any age" box sets and remembers it); folders deleted at once |
 | `quotaGB`, `quotaFiles` | **unset** | Your home folder quota, shown in the disk usage audit |
@@ -176,7 +160,7 @@ Settings live outside the install folder, in `~\.config\workspace-wrangler\`, so
 | `shell`, `diff`, `tabColors` | on | A shell tab with `git status`, and color-coded tabs |
 | `defaultBranch` | `main` | Branch name for new repositories the app creates |
 
-**Off or unset by default:** project cost, the quota numbers, the archive folder, extra Claude arguments, and any change to Claude Code's own settings. The remote audit and the disk audits do nothing until you open them.
+**Off or unset by default:** the quota numbers, the archive folder, extra Claude arguments, and any change to Claude Code's own settings. The remote audit and the disk audits do nothing until you open them.
 
 ### Permissions, data and what leaves the machine
 
@@ -184,11 +168,11 @@ The app runs as you. It needs no administrator rights and never changes the regi
 
 | | What |
 |---|---|
-| **Reads** | Your project folders (names, file times, git state through `git`). Claude Code's local files under `~\.claude` (whether a project has conversation history, which paths its settings and plugins refer to, and, only if cost is on, token counts). Other projects' `.claude\settings.json` and `.mcp.json`, to avoid deleting a folder something points at. On first run, VS Code and Claude Code history files, only to suggest project folders. |
-| **Writes** | The settings folder `~\.config\workspace-wrangler\`: `config.json`, `presets.json`, `state.json` (last session, update check), `layouts.json`, `status-hooks.json` and `status\` (one tiny file per project), `app.log`, `costs.json` (only with cost on), `backup\` (after an update). Shortcuts when you run the installer. Zip files when you archive a project. |
-| **Changes outside its own folders, only after you confirm** | A project folder: `git init`, adding a remote, `git push` of the current branch (never forced), renaming a branch or a folder, creating a project, restoring an archive (unzips into a new folder; never overwrites), deleting a local copy. `cleanupPeriodDays` in `~\.claude\settings.json` (the one-time "keep Claude Code history?" question or the data health dialog), with a `.bak` backup and only that key. |
+| **Reads** | Your project folders (names, file times, git state through `git`). Claude Code's local files under `~\.claude` (whether a project has conversation history, which paths its settings and plugins refer to). Other projects' `.claude\settings.json` and `.mcp.json`, to avoid deleting a folder something points at. On first run, VS Code and Claude Code history files, only to suggest project folders. |
+| **Writes** | The settings folder `~\.config\workspace-wrangler\`: `config.json`, `presets.json`, `state.json` (last session, update check), `layouts.json`, `status-hooks.json` and `status\` (one tiny file per project), `app.log`, `backup\` (after an update). Shortcuts when you run the installer. Zip files when you archive a project. |
+| **Changes outside its own folders, only after you confirm** | A project folder: `git init`, adding a remote, `git push` of the current branch (never forced), renaming a branch or a folder, creating a project, restoring an archive (unzips into a new folder; never overwrites), deleting a local copy. |
 | **Leaves the machine** | The update check: one read of the public release list at `api.github.com`, at most daily (off with `checkForUpdates: false`); the update download only when you click **Update now**. Read-only `git ls-remote` to a project's own remote when you check a folder before deleting it. `gh`, `glab` or `az` calls when you create a remote, and read-only `gh` queries only when you open the remote audit. |
-| **Never sent** | Project names and paths, the Status files, cost figures, anything from your Claude conversations. The Claude Code sessions the app opens talk to Anthropic exactly as they would if you started them yourself; the app only adds a `--settings` file with hooks that write the local Status files. |
+| **Never sent** | Project names and paths, the Status files, anything from your Claude conversations. The Claude Code sessions the app opens talk to Anthropic exactly as they would if you started them yourself; the app only adds a `--settings` file with hooks that write the local Status files. |
 
 ### Updates
 
@@ -391,22 +375,20 @@ sequenceDiagram
   I-->>P: Restart-App
 ```
 
-The cost feature's flow (Claude Code session files, the scanner and `costs.json`) is in [docs/data-flow.md](docs/data-flow.md).
-
 ### Repo layout
 
 | Path | What it is |
 |---|---|
 | `Start-App.ps1` | Settings, state, project discovery and the top-level flow; it dot-sources `lib\*.ps1`. File names carry no product branding; names and links shown in the app come from `assets/brand.json` |
-| `lib/*.ps1` | All the functions, by area: `Git`, `Cost`, `Windows` (Terminal tabs and windows), `Update`, `Archive`, `Cleanup` (delete assessment and remote audit), `Theme`, `Dialogs`, `Picker` (the main window and its actions). File names carry no product branding; names and links shown in the app come from `assets/brand.json` |
+| `lib/*.ps1` | All the functions, by area: `Git`, `Windows` (Terminal tabs and windows), `Update`, `Archive`, `Cleanup` (delete assessment and remote audit), `Theme`, `Dialogs`, `Picker` (the main window and its actions). File names carry no product branding; names and links shown in the app come from `assets/brand.json` |
 | `Start-WorkspaceWrangler.ps1`, `Uninstall-WorkspaceWrangler.ps1` | Tiny stubs that forward to the current scripts, for old shortcuts (remove in v2) |
 | `Install-Shortcut.ps1`, `Uninstall-App.ps1` | Create and remove the shortcuts |
 | `tests/Invoke-Tests.ps1`, `.github/workflows/test.yml` | The automated tests (temp folders only) and the CI that runs them on every push and pull request |
 | `Write-ClaudeStatus.ps1` | The Claude Code hook behind the Status column |
 | `config.example.json`, `presets.example.json`, `*.schema.json` | Templates (the Settings menu copies them into place) and JSON schemas |
-| `assets/` | Icon, concept art and the images derived from it, `brand.json`, `model-prices.json` |
+| `assets/` | Icon, concept art and the images derived from it, `brand.json` |
 | `tools/` | `New-DemoWorkspace.ps1` (fake projects for trying it and for screenshots), `New-ScaleWorkspace.ps1` (1,000 fake projects for timing), `New-Release.ps1` (cuts a release), icon and art generators, `release-install.md` |
-| `docs/` | `configuration.md`, `data-flow.md`, `tour.md`, `concept-art.md`, `images/` |
+| `docs/` | `configuration.md`, `tour.md`, `concept-art.md`, `images/` |
 
 ### Build and test
 

@@ -2,3 +2,6 @@
 /presets.json
 /state.json
 /REQUIREMENTS.md
+/.demo-it/
+/tools/New-DemoData.ps1
+/tools/Invoke-DemoCapture.ps1
