@@ -4,7 +4,7 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
-## Unreleased
+## 3.0.1 - 2026-12-20
 Spoken announcements are now on by default and include the project in front, and a brand-new project with a new remote now pulls cleanly the first time.
 
 ### Fixed
