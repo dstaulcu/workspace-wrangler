@@ -163,6 +163,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     }
     # Optional Status column (last, after Remote): what Claude in an open project is doing. StatusCol is -1 when off.
     $ctx.StatusOn = [bool]($Actions -and $Actions.StatusOn); $ctx.StatusNotify = [bool]($Actions -and $Actions.StatusNotify)
+    $ctx.SkipForeground = [bool]($Actions -and $Actions.SkipForeground)
     $ctx.SpeakOn = [bool]($Actions -and $Actions.SpeakOn); $ctx.SpeakVoice = $(if ($Actions) { [string]$Actions.SpeakVoice } else { '' })   # speakStatus / speakVoice: read the same events aloud
     $ctx.Status = @{}; $ctx.StatusCol = -1; $ctx.StatusSig = $null; $ctx.RunningAt = Get-Date
     # Shown values: the live states, plus how the last session of a project that is no longer open ended (see $stOf in $fill):
@@ -562,8 +563,10 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
                             $row = $Rows | Where-Object { ([string]$_.Path).TrimEnd('\').ToLowerInvariant() -eq $k } | Select-Object -First 1
                             if (-not $row) { continue }
                             if (-not ($ctx.Running.Contains($row.Name) -or $n1.Time -gt $ctx.RunningAt)) { continue }
-                            $fg = ''; try { $fg = [string](& $Actions.ForegroundTitle) } catch { }
-                            if ($fg -ieq "cc:$($row.Name)" -or $fg -ieq "sh:$($row.Name)") { continue }   # you are already looking at it
+                            if ($ctx.SkipForeground) {   # optional (skipForeground): stay quiet for the project whose terminal is in front
+                                $fg = ''; try { $fg = [string](& $Actions.ForegroundTitle) } catch { }
+                                if ($fg -ieq "cc:$($row.Name)" -or $fg -ieq "sh:$($row.Name)") { continue }
+                            }
                             $ctx.NotifyName = $row.Name
                             if ($n1.State -eq 'waiting') { $title = "$($row.Name) needs you"; $body = $n1.Detail; if (-not $body) { $body = 'Claude is waiting for you.' } }
                             else { $title = "$($row.Name) is done"; $body = 'Claude finished its turn.' }
@@ -1076,6 +1079,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
     $miNotify = $menu.Items.Add('Notify when a project needs you'); $miNotify.CheckOnClick = $false
     $miSpeak = $menu.Items.Add('Speak status changes'); $miSpeak.CheckOnClick = $false
     $miVoice = $menu.Items.Add('Voice...')
+    $miSkipFg = $menu.Items.Add('Skip the project in front'); $miSkipFg.CheckOnClick = $false
     $miTheme = New-Object System.Windows.Forms.ToolStripMenuItem 'Theme'; [void]$menu.Items.Add($miTheme)
     $miDiag = $menu.Items.Add('Copy diagnostics (for an issue report)')
     $miLogOpen = $menu.Items.Add('Open the log')
@@ -1145,6 +1149,13 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $ctx.SpeakOn = -not $ctx.SpeakOn; $miSpeak.Checked = $ctx.SpeakOn
         if ($Actions -and $Actions.SetSpeak) { & $Actions.SetSpeak $ctx.SpeakOn }
         $status.Text = $(if ($ctx.SpeakOn) { 'Speaking on: you will hear when a project needs you or is done.' } else { 'Speaking off.' })
+    }.GetNewClosure())
+    $miSkipFg.Checked = $ctx.SkipForeground; $miSkipFg.Enabled = $ctx.StatusOn
+    $miSkipFg.ToolTipText = 'Stay quiet (no notification, no speech) for a project whose terminal is the window in front. Off by default: you hear about every change.'
+    $miSkipFg.Add_Click({
+        $ctx.SkipForeground = -not $ctx.SkipForeground; $miSkipFg.Checked = $ctx.SkipForeground
+        if ($Actions -and $Actions.SetSkipForeground) { & $Actions.SetSkipForeground $ctx.SkipForeground }
+        $status.Text = $(if ($ctx.SkipForeground) { 'Announcements skip the project whose terminal is in front.' } else { 'Announcements include the project whose terminal is in front.' })
     }.GetNewClosure())
     $miVoice.ToolTipText = 'Choose which installed voice reads the announcements, and try it out.'
     $miVoice.Add_Click({
@@ -1416,8 +1427,16 @@ function Invoke-NewProject($Opts) {
     try { New-Item -ItemType Directory -Path $path -ErrorAction Stop | Out-Null } catch { $r.Message = "Could not create the folder: $_"; return $r }
     $notes = @("Created $path")
     if ($Opts.GitInit) { $g = Invoke-GitOp 'init' $path $null; if ($g.Ok) { $notes += 'initialized git' } else { $notes += "git init failed ($($g.Message))" } }
-    if ($Opts.Readme) { try { Set-Content -LiteralPath (Join-Path $path 'README.md') -Value "# $($Opts.Name)`r`n" -Encoding UTF8; $notes += 'added README.md' } catch { $notes += "README failed: $_" } }
-    $state.select = @($path); Save-State         # selected in the list (the in-place reload does this once its refresh finishes; this is the fallback for a restart) (last session is left alone)
+    $readmeOk = $false
+    if ($Opts.Readme) { try { Set-Content -LiteralPath (Join-Path $path 'README.md') -Value "# $($Opts.Name)`r`n" -Encoding UTF8; $notes += 'added README.md'; $readmeOk = $true } catch { $notes += "README failed: $_" } }
+    # Initial commit (git init + README): the project then has a commit, so Create remote can push it, and a README that arrives from the remote later
+    # builds on this history instead of colliding with an untracked file. If the commit fails (e.g. no user.name / user.email), the README stays untracked.
+    if ($Opts.InitialCommit -and $Opts.GitInit -and $readmeOk -and (Test-Path -LiteralPath (Join-Path $path '.git'))) {
+        & git -c core.fsmonitor=false -C $path add -- README.md 2>&1 | Out-Null
+        $co = (& git -c core.fsmonitor=false -C $path commit -m 'Initial commit' 2>&1 | ForEach-Object { "$_" } | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0) { $notes += 'made the initial commit' }
+        else { $notes += "the initial commit failed, so README.md is left uncommitted ($((($co -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1))))" }
+    }    $state.select = @($path); Save-State         # selected in the list (the in-place reload does this once its refresh finishes; this is the fallback for a restart) (last session is left alone)
     if ($Opts.OpenIde) { $notes += (Invoke-OpenIde @($path)) }
     $r.Ok = $true; $r.Message = ($notes -join '; ') + '.'
     $r

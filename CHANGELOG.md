@@ -4,11 +4,21 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 3.0.1 - 2026-12-20
+Spoken announcements are now on by default and include the project in front, and a brand-new project with a new remote now pulls cleanly the first time.
+
+### Fixed
+- **New project + new remote: the first `git pull` failed twice (#47).** Adding a remote now always sets the current branch to track `origin/<branch>`, even when nothing could be pushed, and **+ New project** has a new option, **Make an initial commit** (on by default with git init and a README), so the starter README is tracked and Create remote can push it instead of colliding with a README that arrives later. If git has no user name or e-mail set, the commit is skipped and the result says so.
+
+### Changed
+- **Speak status changes is on by default** (`speakStatus` defaults to true); turn it off under Settings > Speak status changes.
+- **Announcements no longer skip the project whose terminal is in front.** New setting Settings > Skip the project in front (`skipForeground`, off by default) restores the old quiet behavior for both the notification and the speech.
+
 ## 3.0.0 - 2026-12-12
 Adds optional spoken status announcements, and removes the project cost feature and everything that existed only to support it (a breaking change).
 
 ### Added
-- **Spoken status announcements.** Settings > Speak status changes (off by default) reads aloud, with the built-in Windows speech engine, when an open project needs you or is done, the same events as the notification, with or without it. It also says "Yee-haw!" when the picker opens. Settings > Voice... lets you pick an installed voice and try it. Config: `speakStatus` and `speakVoice`.
+- **Spoken status announcements.** Settings > Speak status changes (on by default) reads aloud, with the built-in Windows speech engine, when an open project needs you or is done, the same events as the notification, with or without it. It also says "Yee-haw!" when the picker opens. Settings > Voice... lets you pick an installed voice and try it. Config: `speakStatus` and `speakVoice`.
 
 ### Removed
 - **The Cost column and Settings > Show project cost.** The app no longer reads Claude Code's session transcripts, keeps a cost ledger, or shows prices. `showCost`, `costs.json` and `model-prices.json` are gone; an old `showCost` setting or a leftover `costs.json` is simply ignored (delete the file if you like). `costUsd` is no longer in `-List` output.
