@@ -233,6 +233,19 @@ function Set-OriginAndPush([string]$Dir, [string]$Url, [bool]$Push) {
     $null
 }
 
+# After origin is added: if the current branch has no upstream, point it at origin/<branch> in the config. Works before the first commit (nothing is
+# fetched or pushed), so a later plain `git pull` / `git push` just works. Returns the branch name when it set one, else ''.
+function Set-UpstreamIfMissing([string]$Dir) {
+    $b = "$(& git -c core.fsmonitor=false -C $Dir symbolic-ref --short HEAD 2>$null)".Trim()
+    if (-not $b) { return '' }
+    if ("$(& git -c core.fsmonitor=false -C $Dir config --get "branch.$b.remote" 2>$null)".Trim()) { return '' }
+    & git -c core.fsmonitor=false -C $Dir config "branch.$b.remote" origin 2>$null
+    if ($LASTEXITCODE -ne 0) { return '' }
+    & git -c core.fsmonitor=false -C $Dir config "branch.$b.merge" "refs/heads/$b" 2>$null
+    if ($LASTEXITCODE -ne 0) { return '' }
+    $b
+}
+
 # What "Rename branch to main" would do in $Dir (used for the confirmation text and the action itself).
 function Get-RenameMainPlan([string]$Dir) {
     $p = [pscustomobject]@{ Ok = $false; Message = ''; Cur = ''; HasCommits = $false; Origin = ''; Commands = @() }
@@ -389,6 +402,10 @@ function Invoke-GitOp([string]$Op, [string]$Dir, $Opts) {
                     $r.Ok = $true; $r.Message = "Added $($u.Trim()) as origin."
                     if ($push) { $r.Message += ' Pushed the current branch.' }
                 }
+            }
+            if ($r.Ok) {   # every provider: a branch with no upstream (nothing was pushed) still gets one, so the first pull works
+                $up = Set-UpstreamIfMissing $Dir
+                if ($up) { $r.Message += " '$up' now tracks origin/$up, so a plain git pull works once the remote has commits." }
             }
         }
         'push' {

@@ -175,6 +175,38 @@ try {
     Assert (($script:SpeakLog -join ';') -eq 'say:a needs you;say:b is done;cancel:prompt-1;say:a is done') 'a newer phrase for the same project cancels the older one; other projects are untouched' ($script:SpeakLog -join ';')
     Invoke-Speak '' 'a' ''
     Assert ($script:SpeakLog.Count -eq 4) 'an empty phrase says nothing'
+    Section 'announcements: foreground skip is opt-in, speech is on by default'
+    $pk = [IO.File]::ReadAllText((Join-Path $repo 'lib\Picker.ps1'))
+    Assert ($pk -match 'if \(\$ctx\.SkipForeground\) \{[^}]*ForegroundTitle') 'the foreground check only runs when skipForeground is on'
+    Assert ($srcAll -match 'skipForeground = \$false' -and $srcAll -match 'speakStatus = \$true') 'defaults: skipForeground off, speakStatus on'
+    Section 'new project + new remote: initial commit, upstream set before any push (#47)'
+    Import-Functions 'Invoke-GitOp', 'Test-GitHasCommits', 'Set-UpstreamIfMissing', 'Set-OriginAndPush', 'Invoke-NewProject', 'Test-ProjectName', 'Write-AppLog'
+    $cfg = [pscustomobject]@{ defaultBranch = 'main' }; $DryRun = $false; $Roots = @($work)
+    $state = @{ select = @(); last = @(); pending = @{} }; function Save-State { }; function Invoke-OpenIde { '' }
+    $env:GIT_AUTHOR_NAME = 't'; $env:GIT_AUTHOR_EMAIL = 't@example.invalid'; $env:GIT_COMMITTER_NAME = 't'; $env:GIT_COMMITTER_EMAIL = 't@example.invalid'
+    $bare = Join-Path $work 'np-remote.git'; & git init -q --bare -b main $bare 2>&1 | Out-Null
+    # (a) git init + README + initial commit: the README is tracked and the remote step can push it
+    $r = Invoke-NewProject ([pscustomobject]@{ Name = 'np-commit'; Parent = $work; GitInit = $true; Readme = $true; InitialCommit = $true; OpenIde = $false })
+    $p1 = Join-Path $work 'np-commit'
+    Assert ($r.Ok -and "$(& git -C $p1 log --format=%s 2>$null)" -eq 'Initial commit' -and -not "$(& git -C $p1 status --porcelain)") 'New project makes an initial commit with the README' $r.Message
+    $r = Invoke-GitOp 'remote' $p1 ([pscustomobject]@{ Provider = 'url'; Url = $bare; Push = $true })
+    Assert ($r.Ok -and "$(& git -C $bare log --format=%s main 2>$null)" -eq 'Initial commit') 'Create remote pushes the initial commit' $r.Message
+    # (b) no commit: nothing is pushed, but the branch still gets an upstream, so a plain pull works once commits appear on the remote
+    $bare2 = Join-Path $work 'np-remote2.git'; & git init -q --bare -b main $bare2 2>&1 | Out-Null
+    $r = Invoke-NewProject ([pscustomobject]@{ Name = 'np-plain'; Parent = $work; GitInit = $true; Readme = $true; InitialCommit = $false; OpenIde = $false })
+    $p2 = Join-Path $work 'np-plain'
+    Assert ($r.Ok -and -not (Test-GitHasCommits $p2)) 'without the option the new project has no commit (as before)'
+    $r = Invoke-GitOp 'remote' $p2 ([pscustomobject]@{ Provider = 'url'; Url = $bare2; Push = $false })
+    Assert ($r.Ok -and "$(& git -C $p2 config --get branch.main.remote)" -eq 'origin' -and "$(& git -C $p2 config --get branch.main.merge)" -eq 'refs/heads/main') 'an empty project gets branch.main.remote/merge when origin is added' $r.Message
+    Remove-Item (Join-Path $p2 'README.md')   # what is left once the README is moved aside, as in the issue's workaround
+    $other = Join-Path $work 'np-other'; & git clone -q $bare2 $other 2>&1 | Out-Null
+    'x' | Set-Content (Join-Path $other 'README.md'); & git -C $other add -A 2>&1 | Out-Null; & git -C $other commit -q -m 'from elsewhere' 2>&1 | Out-Null; & git -C $other push -q origin HEAD:main 2>&1 | Out-Null
+    $pull = (& git -C $p2 pull 2>&1 | Out-String)
+    Assert ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $p2 'README.md'))) 'a plain git pull works (no "no tracking information")' $pull
+    # (c) an existing upstream is never overwritten; a failed commit leaves the README and says so
+    $p3 = Join-Path $work 'np-keep'; & git init -q -b main $p3 2>&1 | Out-Null; & git -C $p3 config branch.main.remote upstream; & git -C $p3 config branch.main.merge refs/heads/other
+    Assert ((Set-UpstreamIfMissing $p3) -eq '' -and "$(& git -C $p3 config --get branch.main.remote)" -eq 'upstream') 'an existing upstream is left alone'
+    Remove-Item Env:GIT_AUTHOR_NAME, Env:GIT_AUTHOR_EMAIL, Env:GIT_COMMITTER_NAME, Env:GIT_COMMITTER_EMAIL -ErrorAction SilentlyContinue
     Section 'every git call in the app ignores a repository-defined fsmonitor'
     $src = ($codeFiles | ForEach-Object { [IO.File]::ReadAllText($_) }) -join "`n"
     $bareGit = @([regex]::Matches($src, '(?m)^.*& git (?!-c core\.fsmonitor=false)(.*)$') | Where-Object { $_.Groups[1].Value -notmatch '^(check-ref-format|--version|init\b|clone\b)' -and $_.Value -notmatch '^\s*#' })

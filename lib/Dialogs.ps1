@@ -154,6 +154,15 @@ function Show-VoiceDialog($OwnerForm, [string[]]$Voices, [string]$Current, [scri
     $lb = New-Object System.Windows.Forms.ListBox; $lb.Location = New-Object System.Drawing.Point(12, 48); $lb.Size = New-Object System.Drawing.Size(396, 210)
     [void]$lb.Items.Add('System default')
     foreach ($v in @($Voices)) { [void]$lb.Items.Add([string]$v) }
+    # Owner-drawn so the selected voice stays readable in the dark theme (the stock selection drew white text on white).
+    $lb.DrawMode = 'OwnerDrawFixed'
+    $lb.Add_DrawItem({ param($s, $e)
+        if ($e.Index -lt 0) { return }
+        $sel = (($e.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0)
+        $bg = $(if ($sel) { [System.Drawing.SystemColors]::Highlight } else { $s.BackColor }); $fg = $(if ($sel) { [System.Drawing.SystemColors]::HighlightText } else { $s.ForeColor })
+        $br = New-Object System.Drawing.SolidBrush($bg); $e.Graphics.FillRectangle($br, $e.Bounds); $br.Dispose()
+        [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$s.Items[$e.Index], $s.Font, $e.Bounds, $fg, [System.Windows.Forms.TextFormatFlags]::VerticalCenter)
+    })
     $ix = 0; if ($Current) { $k = [array]::IndexOf(@($lb.Items | ForEach-Object { [string]$_ }), $Current); if ($k -gt 0) { $ix = $k } }
     $lb.SelectedIndex = $ix
     $note = New-Object System.Windows.Forms.Label; $note.AutoSize = $false; $note.Location = New-Object System.Drawing.Point(12, 264); $note.Size = New-Object System.Drawing.Size(180, 40)
@@ -909,11 +918,11 @@ function Show-AboutDialog($OwnerForm) {
     $dlg.Dispose(); if ($art) { $art.Dispose() }
 }
 
-# Dialog: name for a new project (+ git init / README / open in IDE). Returns $null or { Name, GitInit, Readme, OpenIde }.
+# Dialog: name for a new project (+ git init / README / open in IDE). Returns $null or { Name, Parent, GitInit, Readme, InitialCommit, OpenIde }.
 function Show-NewProjectDialog($OwnerForm, [string[]]$Parents) {
     $ParentDir = [string]@($Parents)[0]
     $dlg = New-ThemedForm
-    $dlg.Text = 'New project'; $dlg.ClientSize = New-Object System.Drawing.Size(470, 262)
+    $dlg.Text = 'New project'; $dlg.ClientSize = New-Object System.Drawing.Size(470, 288)
     $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.StartPosition = 'CenterParent'
     $l1 = New-Object System.Windows.Forms.Label; $l1.Text = 'Project name:'; $l1.AutoSize = $true; $l1.Location = New-Object System.Drawing.Point(12, 16)
     $txt = New-Object System.Windows.Forms.TextBox; $txt.Location = New-Object System.Drawing.Point(110, 12); $txt.Width = 350
@@ -928,26 +937,29 @@ function Show-NewProjectDialog($OwnerForm, [string[]]$Parents) {
     $where = New-Object System.Windows.Forms.Label; $where.Location = New-Object System.Drawing.Point(12, 76); $where.Size = New-Object System.Drawing.Size(448, 32)
     $chkGit = New-Object System.Windows.Forms.CheckBox; $chkGit.Text = 'Initialize a git repository (git init)'; $chkGit.Checked = $true; $chkGit.AutoSize = $true; $chkGit.Location = New-Object System.Drawing.Point(110, 114)
     $chkRead = New-Object System.Windows.Forms.CheckBox; $chkRead.Text = 'Create a README.md'; $chkRead.Checked = $true; $chkRead.AutoSize = $true; $chkRead.Location = New-Object System.Drawing.Point(110, 140)
-    $chkIde = New-Object System.Windows.Forms.CheckBox; $chkIde.Text = 'Open it in my IDE afterwards'; $chkIde.Checked = $false; $chkIde.AutoSize = $true; $chkIde.Location = New-Object System.Drawing.Point(110, 166)
-    $err = New-Object System.Windows.Forms.Label; $err.ForeColor = [System.Drawing.Color]::Firebrick; $err.Location = New-Object System.Drawing.Point(12, 192); $err.Size = New-Object System.Drawing.Size(448, 20)
-    $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Create'; $ok.Location = New-Object System.Drawing.Point(274, 222); $ok.Size = New-Object System.Drawing.Size(90, 28)
-    $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.Location = New-Object System.Drawing.Point(374, 222); $cancel.Size = New-Object System.Drawing.Size(90, 28)
+    $chkCommit = New-Object System.Windows.Forms.CheckBox; $chkCommit.Text = 'Make an initial commit (needs git and a README)'; $chkCommit.Checked = $true; $chkCommit.AutoSize = $true; $chkCommit.Location = New-Object System.Drawing.Point(110, 166)
+    $syncCommit = { $chkCommit.Enabled = ($chkGit.Checked -and $chkRead.Checked) }.GetNewClosure(); $chkGit.Add_CheckedChanged($syncCommit); $chkRead.Add_CheckedChanged($syncCommit)
+    $chkIde = New-Object System.Windows.Forms.CheckBox; $chkIde.Text = 'Open it in my IDE afterwards'; $chkIde.Checked = $false; $chkIde.AutoSize = $true; $chkIde.Location = New-Object System.Drawing.Point(110, 192)
+    $err = New-Object System.Windows.Forms.Label; $err.ForeColor = [System.Drawing.Color]::Firebrick; $err.Location = New-Object System.Drawing.Point(12, 218); $err.Size = New-Object System.Drawing.Size(448, 20)
+    $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Create'; $ok.Location = New-Object System.Drawing.Point(274, 248); $ok.Size = New-Object System.Drawing.Size(90, 28)
+    $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.Location = New-Object System.Drawing.Point(374, 248); $cancel.Size = New-Object System.Drawing.Size(90, 28)
     $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
     $dlg.AcceptButton = $ok; $dlg.CancelButton = $cancel
-    $dlg.Controls.AddRange(@($l1, $txt, $naming, $where, $chkGit, $chkRead, $chkIde, $err, $ok, $cancel))
+    $dlg.Controls.AddRange(@($l1, $txt, $naming, $where, $chkGit, $chkRead, $chkCommit, $chkIde, $err, $ok, $cancel))
     $tip = New-ThemedToolTip
     $tip.SetToolTip($txt, 'The new folder name (letters, digits, "-" and "_" are safest). A noun-verb name such as page-distill is suggested, not required.')
     $tip.SetToolTip($chkGit, 'Run git init in the new folder so it is a repository from the start.')
     $tip.SetToolTip($chkRead, 'Create a README.md containing the project name as a heading.')
+    $tip.SetToolTip($chkCommit, 'Commit the new README.md as "Initial commit". Then Create remote repository can push it, and anything pushed to the remote later builds on it. If git has no user name or e-mail set, the commit fails and the README stays uncommitted.')
     $tip.SetToolTip($chkIde, 'Open the new folder in your IDE (config "ide") right after creating it.')
     $tip.SetToolTip($ok, 'Create the folder in your projects folder and add it to the list.')
     $tip.SetToolTip($cancel, 'Close without creating anything.')
     # With several project folders, let the user pick which one the new project goes in (the dialog grows to make room).
     $cur = @{ Parent = $ParentDir }
     if (@($Parents).Count -gt 1) {
-        $dlg.ClientSize = New-Object System.Drawing.Size(470, 292)
-        foreach ($c in @($where, $chkGit, $chkRead, $chkIde, $err, $ok, $cancel)) { $c.Top += 30 }
+        $dlg.ClientSize = New-Object System.Drawing.Size(470, 318)
+        foreach ($c in @($where, $chkGit, $chkRead, $chkCommit, $chkIde, $err, $ok, $cancel)) { $c.Top += 30 }
         $inLbl = New-Object System.Windows.Forms.Label; $inLbl.Text = 'Create in:'; $inLbl.AutoSize = $true; $inLbl.Location = New-Object System.Drawing.Point(12, 80)
         $parentBox = New-Object System.Windows.Forms.ComboBox; $parentBox.DropDownStyle = 'DropDownList'; $parentBox.Location = New-Object System.Drawing.Point(110, 76); $parentBox.Width = 350
         foreach ($pp in @($Parents)) { [void]$parentBox.Items.Add([string]$pp) }
@@ -960,7 +972,7 @@ function Show-NewProjectDialog($OwnerForm, [string[]]$Parents) {
     if ($parentBox) { $parentBox.Add_SelectedIndexChanged({ $cur.Parent = [string]$parentBox.SelectedItem; & $upd }.GetNewClosure()) }
     & $upd
     $res = $dlg.ShowDialog($OwnerForm); $out = $null
-    if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $out = [pscustomobject]@{ Name = $txt.Text.Trim(); Parent = $cur.Parent; GitInit = $chkGit.Checked; Readme = $chkRead.Checked; OpenIde = $chkIde.Checked } }
+    if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $out = [pscustomobject]@{ Name = $txt.Text.Trim(); Parent = $cur.Parent; GitInit = $chkGit.Checked; Readme = $chkRead.Checked; InitialCommit = ($chkCommit.Enabled -and $chkCommit.Checked); OpenIde = $chkIde.Checked } }
     $dlg.Dispose(); $out
 }
 
