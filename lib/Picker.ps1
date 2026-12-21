@@ -18,8 +18,16 @@ function Invoke-PickerCleanup($OwnerForm, $PickRows, [string]$Mode, [string[]]$O
 function Invoke-PickerGitOp([string]$Op, $Row, $OwnerForm, [string]$PresetOwner = '') {
     $isGit = Test-Path -LiteralPath (Join-Path $Row.Path '.git')
     switch ($Op) {
+        'gui' {
+            if (-not $isGit) { return 'Not a git repository.' }
+            $exe = Get-GitGuiExe ([string]$cfg.gitBashPath)
+            if (-not $exe) { return 'Git GUI (git-gui.exe) was not found. It ships with Git for Windows; set gitBashPath in config.json if Git is installed somewhere unusual.' }
+            if ($DryRun) { return "Dry run: would start $exe in $($Row.Path)" }
+            try { [void](Start-Process -FilePath $exe -WorkingDirectory $Row.Path -PassThru) } catch { return "Could not start Git GUI: $($_.Exception.Message)" }
+            return "Opened Git GUI for $($Row.Name)."
+        }
         'init' {
-            $ans = [System.Windows.Forms.MessageBox]::Show($OwnerForm, "Run 'git init' in this folder?`n`n$($Row.Path)", 'Initialize local repository', 'YesNo', 'Question')
+            $ans =[System.Windows.Forms.MessageBox]::Show($OwnerForm, "Run 'git init' in this folder?`n`n$($Row.Path)", 'Initialize local repository', 'YesNo', 'Question')
             if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return 'Cancelled.' }
             $res = Invoke-GitOp 'init' $Row.Path $null
         }
@@ -724,7 +732,7 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         try { $msg = [string](& $OnGitOp $op $row $form $owner) } catch { $msg = "Git action failed: $_" }
         $status.Text = $msg
         # The status line alone is easy to miss (and the window refreshes it when it is re-activated after a dialog), so show the outcome.
-        if ($msg -and $msg -ne 'Cancelled.') {
+        if ($msg -and $msg -ne 'Cancelled.' -and $msg -notmatch '^Opened') {
             $good = ($msg -match '^(Created|Initialized|Added|Renamed|Pushed|Dry run)')
             $ic = $(if ($good) { 'Information' } else { 'Warning' })
             $tail = ''; if (-not $good) { $tail = "`n`nThis is in the log; Settings > Copy diagnostics puts it on the clipboard for an issue report." }
@@ -756,8 +764,9 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $mUrl = $items.Add('Add existing remote URL...')
         $mPush = $items.Add('Push current branch to origin...')
         $mRen = $items.Add('Rename branch to main...')
+        $mGui = $items.Add('Open Git GUI')
         if (-not $row) {
-            foreach ($mi in @($mOpen, $mInit, $mRemote, $mUrl, $mPush, $mRen)) { $mi.Enabled = $false; $mi.ToolTipText = 'Select a project first.' }
+            foreach ($mi in @($mOpen, $mInit, $mRemote, $mUrl, $mPush, $mRen, $mGui)) { $mi.Enabled = $false; $mi.ToolTipText = 'Select a project first.' }
             return
         }
         $mOpen.Enabled = [bool]$row.RemoteUrl
@@ -777,6 +786,9 @@ function Show-FormsPicker($Rows, [string]$InitialFilter, [string[]]$Preselect,
         $mRen.Enabled = ($isGit -and [string]$row.Branch -ne 'main' -and [string]$row.Branch -ne '')
         $mRen.ToolTipText = $(if (-not $isGit) { 'Not a git repository.' } elseif ([string]$row.Branch -eq 'main') { "Already on 'main'." } else { "Rename '$($row.Branch)' to 'main' (asks first and shows the commands; local only, and it refuses if origin already has branches: rename those on the host instead)." })
         $mRen.Tag = @{ Fn = $runGit; A = @('rename-main', '') }; $mRen.Add_Click($menuClick)
+        $mGui.Enabled = [bool]$isGit
+        $mGui.ToolTipText = $(if ($isGit) { 'Open Git GUI (git gui) on this project for staging hunks, amending, history and other advanced work. Nothing changes until you do it there.' } else { 'Not a git repository.' })
+        $mGui.Tag = @{ Fn = $runGit; A = @('gui', '') }; $mGui.Add_Click($menuClick)
         # Submenu per provider; configured targets (gitOpsTargets) are listed first, then "Other...".
         foreach ($pv in 'github','gitlab','azure') {
             $label = @{ github = 'GitHub'; gitlab = 'GitLab'; azure = 'Azure DevOps' }[$pv]
@@ -1324,6 +1336,7 @@ function Invoke-Launch($Selected, [bool]$FreshRun, [bool]$Remember, [bool]$Force
         # Per-project overrides from presets.json fall back to the global settings.
         $pShell = $wantShell; if ($preset -and $null -ne $preset.shell) { $pShell = [bool]$preset.shell -and (-not $NoShell) }
         $pDiff  = $wantDiff;  if ($preset -and $null -ne $preset.diff)  { $pDiff  = [bool]$preset.diff  -and (-not $NoDiff) }
+        $pBash  = [bool]$cfg.gitBash; if ($preset -and $null -ne $preset.gitBash) { $pBash = [bool]$preset.gitBash }
         $cArgs  = [string]$cfg.claudeArgs; if ($preset -and $null -ne $preset.claudeArgs) { $cArgs = [string]$preset.claudeArgs }
         $color  = $null
         if ($wantColor) { $color = Get-TabColor $p.Name; if ($preset -and $preset.tabColor) { $color = [string]$preset.tabColor } }
@@ -1365,7 +1378,18 @@ function Invoke-Launch($Selected, [bool]$FreshRun, [bool]$Remember, [bool]$Force
             $startup = ''; if ($preset -and $preset.startupCommand) { $startup = ([string]$preset.startupCommand -replace '"', '').Trim() }   # preset "startupCommand": runs in the shell tab instead of the git summary
             if ($startup) { $shellCmd = ($startup -replace ';', '\;') }
             elseif ($pDiff -and (Test-Path -LiteralPath (Join-Path $p.Path '.git'))) { $shellCmd = 'git status -sb\; git diff --stat' }
+            # Git's Unix tools (ssh, less, grep...) go on the END of PATH so Windows' own find/sort still win.
+            if ($cfg.gitToolsOnPath -ne $false) {
+                $tools = Get-GitToolsDir ([string]$cfg.gitBashPath)
+                if ($tools) { $addPath = "`$env:PATH += ('\;' + $(ConvertTo-PsLiteral $tools))"; if ($shellCmd) { $shellCmd = "$addPath\; $shellCmd" } else { $shellCmd = $addPath } }
+            }
             $pc += New-TabClause "sh:$($p.Name)" $p.Path $shellCmd $color
+        }
+        if ($pBash -and $Mode -eq 'both') {
+            # Git Bash tab: bash.exe from the Git install, started in the project folder (CHERE_INVOKING keeps the login shell there). Title bash:<project> so tab detection ignores it.
+            $bashExe = Get-GitBashExe ([string]$cfg.gitBashPath)
+            if ($bashExe) { $pc += New-TabClause "bash:$($p.Name)" $p.Path ('$env:CHERE_INVOKING = ''1''\; & ' + (ConvertTo-PsLiteral $bashExe) + ' --login -i\; exit') $color }
+            else { Write-Warning 'Git Bash tab skipped: Git for Windows (bin\bash.exe) was not found. Set gitBashPath in config.json.' }
         }
         if ($preset -and $Mode -eq 'both') {
             foreach ($t in @($preset.extraTabs)) {
@@ -1529,7 +1553,7 @@ function Invoke-PickerLaunchOptions($Row, $OwnerForm) {
     $o = Show-LaunchOptionsDialog $OwnerForm $Row
     if (-not $o) { return [pscustomobject]@{ Ok = $false; Message = 'Cancelled.' } }
     try {
-        Save-ProjectPreset $Row.Name @{ claudeArgs = $o.ClaudeArgs; shell = $o.Shell; diff = $o.Diff; startupCommand = $o.Startup; urls = @($o.Urls); tabColor = $o.Color }
+        Save-ProjectPreset $Row.Name @{ claudeArgs = $o.ClaudeArgs; shell = $o.Shell; gitBash = $o.GitBash; diff = $o.Diff; startupCommand = $o.Startup; urls = @($o.Urls); tabColor = $o.Color }
         $Row.HasPreset = [bool](Get-Preset $Row.Name)
         [pscustomobject]@{ Ok = $true; Message = "Saved launch options for $($Row.Name). They apply the next time it is launched." }
     } catch { [pscustomobject]@{ Ok = $false; Message = "Could not save launch options: $_" } }

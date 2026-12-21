@@ -4,6 +4,14 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## 3.1.0 - 2026-12-21
+Each project now opens a Git Bash tab too, the shell tab gets Git's Unix tools, and the Git menu can open Git GUI.
+
+### Added
+- **Git's Unix tools in the shell tab.** New setting `gitToolsOnPath` (on by default) adds Git for Windows' `usr\bin` (ssh, less, grep and friends) to the end of `PATH` in the shell tab, so they work there as in Git Bash while Windows' own ind and sort still win. No cmd layer: the tab is still plain PowerShell 5.1.
+- **Open Git GUI (#50).** The Git menu (button and right-click) has a new **Open Git GUI** item that starts Git for Windows' Git GUI on the selected project for the advanced work Wrangler does not do (staging hunks, amending, history). It is a separate process; nothing is changed by Wrangler, and it says so in the status line when Git GUI is not found.
+- **Git Bash tab (#49).** New setting `gitBash` is on by default (turn it off in config.json, or per project under Launch options > Git Bash tab) and opens a `bash:<project>` tab running Git for Windows' `bash.exe --login -i` in the project folder, inside the same Windows Terminal window. It is found from the git on PATH or `Program Files\Git` (`git-bash.exe` itself need not be on PATH); `gitBashPath` points at other installs. If Git for Windows is not found the tab is skipped with a warning.
+
 ## 3.0.1 - 2026-12-20
 Spoken announcements are now on by default and include the project in front, and a brand-new project with a new remote now pulls cleanly the first time.
 

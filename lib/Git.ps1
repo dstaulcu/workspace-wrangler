@@ -459,3 +459,49 @@ function Invoke-GitCapture([string]$Dir, [string[]]$GitArgs, [int]$TimeoutSec = 
     $p.WaitForExit()
     [pscustomobject]@{ Code = $p.ExitCode; Out = [string]$o.Result; Err = [string]$e.Result; TimedOut = $false }
 }
+
+# Candidate Git for Windows folders, most specific first: a configured path (git-bash.exe, bash.exe or the folder), the install that
+# holds the git.exe on PATH, then the standard folders. git-bash.exe is usually NOT on PATH, so nothing here depends on it.
+function Get-GitRoots([string]$Configured = '') {
+    $roots = @()
+    $c = $Configured.Trim().Trim('"')
+    if ($c) {
+        if (Test-Path -LiteralPath $c -PathType Leaf) {
+            $d = Split-Path -Parent $c
+            if ((Split-Path -Leaf $d) -ieq 'bin') { $d = Split-Path -Parent $d }
+            $roots += $d
+        } elseif (Test-Path -LiteralPath $c -PathType Container) { $roots += $c }
+    }
+    $g = Get-Command git.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($g -and $g.Source) {
+        $d = Split-Path -Parent $g.Source
+        while ($d -and (Split-Path -Leaf $d) -imatch '^(cmd|bin|mingw64|mingw32|usr)$') { $d = Split-Path -Parent $d }
+        if ($d) { $roots += $d }
+    }
+    foreach ($e in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs' }))) { if ($e) { $roots += (Join-Path $e 'Git') } }
+    @($roots)
+}
+
+# Git for Windows' bash.exe (<Git>\bin\bash.exe) for the optional Git Bash tab; '' when not found (the tab is then skipped).
+function Get-GitBashExe([string]$Configured = '') {
+    foreach ($r in @(Get-GitRoots $Configured)) { $b = Join-Path $r 'bin\bash.exe'; if (Test-Path -LiteralPath $b -PathType Leaf) { return $b } }
+    ''
+}
+
+# Git for Windows' git-gui.exe (<Git>\cmd\git-gui.exe) for the Git menu's Git GUI item; '' when not found.
+function Get-GitGuiExe([string]$Configured = '') {
+    foreach ($r in @(Get-GitRoots $Configured)) { $b = Join-Path $r 'cmd\git-gui.exe'; if (Test-Path -LiteralPath $b -PathType Leaf) { return $b } }
+    ''
+}
+# Git for Windows' Unix tools folder (<Git>\usr\bin: ssh, less, grep, ...) for the shell tab's PATH; '' when not found or already on PATH.
+function Get-GitToolsDir([string]$Configured = '') {
+    foreach ($r in @(Get-GitRoots $Configured)) {
+        $d = Join-Path $r 'usr\bin'
+        if (Test-Path -LiteralPath (Join-Path $d 'ssh.exe') -PathType Leaf) {
+            $onPath = @(($env:PATH -split ';') | Where-Object { $_ -and ($_.TrimEnd('\') -ieq $d) }).Count -gt 0
+            if ($onPath) { return '' }
+            return $d
+        }
+    }
+    ''
+}

@@ -34,6 +34,9 @@ All three files live in `~\.config\workspace-wrangler\` (outside the repo, so up
 | `maxScanDepth` | int | `6` | Max folder depth of that scan | none |
 | `picker` | `Forms` \| `Grid` | `Forms` | Picker UI | `-Picker` |
 | `shell` | bool | `true` | Open a shell tab per project | `-NoShell`, preset |
+| `gitBash` | bool | `true` | Also open a Git Bash tab (`bash.exe --login -i` from Git for Windows, titled `bash:<project>`) per project | preset, Launch options |
+| `gitToolsOnPath` | bool | `true` | Add Git for Windows' Unix tools (`usr\bin`: ssh, less, grep, ...) to the end of `PATH` in the shell tab, so Windows' own `find` / `sort` still win | |
+| `gitBashPath` | string | `""` | `git-bash.exe`, `bash.exe` or the Git folder, when Git is not found automatically (git on PATH, then `Program Files\Git`) | |
 | `diff` | bool | `true` | Run `git status -sb; git diff --stat` in git shell tabs | `-NoDiff`, preset |
 | `tabColors` | bool | `true` | Color tabs by project name | `-NoColor`, preset `tabColor` |
 | `gitInfo` | bool | `true` | Show branch / state / remote columns | none |
@@ -76,5 +79,5 @@ See [`presets.example.json`](../presets.example.json). An array of objects match
 | `claudeArgs` | string | Replaces the global `claudeArgs` for this project |
 | `startupCommand` | string | Runs in the project's shell tab on launch (e.g. `npm run dev`) instead of the git summary; no double quotes |
 | `urls` | string[] | http(s) addresses opened in your default browser each time the project is launched (not when an already-open project is just raised) |
-| `shell`, `diff` | bool | Override the global setting for this project |
+| `shell`, `gitBash`, `diff` | bool | Override the global setting for this project |
 | `tabColor` | `#RRGGBB` | Fixed tab color |

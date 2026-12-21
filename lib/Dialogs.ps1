@@ -1031,38 +1031,41 @@ function Show-RenameDialog($OwnerForm, $Row) {
 function Show-LaunchOptionsDialog($OwnerForm, $Row) {
     $cur = Get-Preset $Row.Name
     $dlg = New-ThemedForm
-    $dlg.Text = "Launch options for $($Row.Name)"; $dlg.ClientSize = New-Object System.Drawing.Size(540, 420)
+    $dlg.Text = "Launch options for $($Row.Name)"; $dlg.ClientSize = New-Object System.Drawing.Size(540, 452)
     $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.StartPosition = 'CenterParent'
     $mkLabel = { param($t, $y) $l = New-Object System.Windows.Forms.Label; $l.Text = $t; $l.AutoSize = $true; $l.Location = New-Object System.Drawing.Point(12, ($y + 4)); $l }
     $txtArgs = New-Object System.Windows.Forms.TextBox; $txtArgs.Location = New-Object System.Drawing.Point(160, 12); $txtArgs.Width = 370; $txtArgs.Text = [string]$cur.claudeArgs
     $cboShell = New-Object System.Windows.Forms.ComboBox; $cboShell.DropDownStyle = 'DropDownList'; $cboShell.Location = New-Object System.Drawing.Point(160, 44); $cboShell.Width = 210
     $cboDiff = New-Object System.Windows.Forms.ComboBox; $cboDiff.DropDownStyle = 'DropDownList'; $cboDiff.Location = New-Object System.Drawing.Point(160, 76); $cboDiff.Width = 210
-    foreach ($c in @($cboShell, $cboDiff)) { foreach ($i in 'Default (from config.json)', 'On', 'Off') { [void]$c.Items.Add($i) } }
+    $cboBash = New-Object System.Windows.Forms.ComboBox; $cboBash.DropDownStyle = 'DropDownList'; $cboBash.Location = New-Object System.Drawing.Point(160, 108); $cboBash.Width = 210
+    foreach ($c in @($cboShell, $cboDiff, $cboBash)) { foreach ($i in 'Default (from config.json)', 'On', 'Off') { [void]$c.Items.Add($i) } }
     $cboShell.SelectedIndex = $(if ($null -eq $cur.shell) { 0 } elseif ([bool]$cur.shell) { 1 } else { 2 })
+    $cboBash.SelectedIndex = $(if ($null -eq $cur.gitBash) { 0 } elseif ([bool]$cur.gitBash) { 1 } else { 2 })
     $cboDiff.SelectedIndex = $(if ($null -eq $cur.diff) { 0 } elseif ([bool]$cur.diff) { 1 } else { 2 })
-    $txtStart = New-Object System.Windows.Forms.TextBox; $txtStart.Location = New-Object System.Drawing.Point(160, 108); $txtStart.Width = 370; $txtStart.Text = [string]$cur.startupCommand
+    $txtStart = New-Object System.Windows.Forms.TextBox; $txtStart.Location = New-Object System.Drawing.Point(160, 140); $txtStart.Width = 370; $txtStart.Text = [string]$cur.startupCommand
     $txtUrls = New-Object System.Windows.Forms.TextBox; $txtUrls.Multiline = $true; $txtUrls.ScrollBars = 'Vertical'; $txtUrls.WordWrap = $false
-    $txtUrls.Location = New-Object System.Drawing.Point(160, 140); $txtUrls.Size = New-Object System.Drawing.Size(370, 96); $txtUrls.Text = (@($cur.urls | Where-Object { $_ }) -join "`r`n")
-    $swatch = New-Object System.Windows.Forms.Panel; $swatch.Location = New-Object System.Drawing.Point(160, 248); $swatch.Size = New-Object System.Drawing.Size(40, 24); $swatch.BorderStyle = 'FixedSingle'
+    $txtUrls.Location = New-Object System.Drawing.Point(160, 172); $txtUrls.Size = New-Object System.Drawing.Size(370, 96); $txtUrls.Text = (@($cur.urls | Where-Object { $_ }) -join "`r`n")
+    $swatch = New-Object System.Windows.Forms.Panel; $swatch.Location = New-Object System.Drawing.Point(160, 280); $swatch.Size = New-Object System.Drawing.Size(40, 24); $swatch.BorderStyle = 'FixedSingle'
     $st = @{ Color = [string]$cur.tabColor }
     if ('WoTheme' -as [type]) { [WoTheme]::Keep($swatch) }   # the swatch shows the tab color in both themes
     # No color = the dialog's own background (ResetBackColor follows light/dark).
     $paint = { try { if ($st.Color) { $swatch.BackColor = [System.Drawing.ColorTranslator]::FromHtml($st.Color) } else { $swatch.ResetBackColor() } } catch { $swatch.ResetBackColor() } }.GetNewClosure()
-    $btnColor = New-Object System.Windows.Forms.Button; $btnColor.Text = 'Choose...'; $btnColor.Location = New-Object System.Drawing.Point(208, 246); $btnColor.Size = New-Object System.Drawing.Size(90, 28)
-    $btnClear = New-Object System.Windows.Forms.Button; $btnClear.Text = 'Automatic'; $btnClear.Location = New-Object System.Drawing.Point(304, 246); $btnClear.Size = New-Object System.Drawing.Size(90, 28)
-    $adv = New-Object System.Windows.Forms.Label; $adv.Location = New-Object System.Drawing.Point(12, 292); $adv.Size = New-Object System.Drawing.Size(516, 52)
+    $btnColor = New-Object System.Windows.Forms.Button; $btnColor.Text = 'Choose...'; $btnColor.Location = New-Object System.Drawing.Point(208, 278); $btnColor.Size = New-Object System.Drawing.Size(90, 28)
+    $btnClear = New-Object System.Windows.Forms.Button; $btnClear.Text = 'Automatic'; $btnClear.Location = New-Object System.Drawing.Point(304, 278); $btnClear.Size = New-Object System.Drawing.Size(90, 28)
+    $adv = New-Object System.Windows.Forms.Label; $adv.Location = New-Object System.Drawing.Point(12, 324); $adv.Size = New-Object System.Drawing.Size(516, 52)
     $adv.Text = "Extra tabs in other folders and extra applications for this project are edited in presets.json (other settings in this project's entry are kept as they are)."
-    $btnFile = New-Object System.Windows.Forms.Button; $btnFile.Text = 'Open presets.json'; $btnFile.Location = New-Object System.Drawing.Point(12, 346); $btnFile.Size = New-Object System.Drawing.Size(130, 28)
-    $err = New-Object System.Windows.Forms.Label; $err.ForeColor = [System.Drawing.Color]::Firebrick; $err.Location = New-Object System.Drawing.Point(12, 350); $err.Size = New-Object System.Drawing.Size(516, 20); $err.Visible = $false
-    $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Save'; $ok.Location = New-Object System.Drawing.Point(344, 382); $ok.Size = New-Object System.Drawing.Size(90, 28)
-    $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.Location = New-Object System.Drawing.Point(440, 382); $cancel.Size = New-Object System.Drawing.Size(90, 28)
+    $btnFile = New-Object System.Windows.Forms.Button; $btnFile.Text = 'Open presets.json'; $btnFile.Location = New-Object System.Drawing.Point(12, 378); $btnFile.Size = New-Object System.Drawing.Size(130, 28)
+    $err = New-Object System.Windows.Forms.Label; $err.ForeColor = [System.Drawing.Color]::Firebrick; $err.Location = New-Object System.Drawing.Point(12, 382); $err.Size = New-Object System.Drawing.Size(516, 20); $err.Visible = $false
+    $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Save'; $ok.Location = New-Object System.Drawing.Point(344, 414); $ok.Size = New-Object System.Drawing.Size(90, 28)
+    $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.Location = New-Object System.Drawing.Point(440, 414); $cancel.Size = New-Object System.Drawing.Size(90, 28)
     $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.AcceptButton = $null; $dlg.CancelButton = $cancel
-    $dlg.Controls.AddRange(@((& $mkLabel 'Claude arguments:' 12), $txtArgs, (& $mkLabel 'Shell tab:' 44), $cboShell, (& $mkLabel 'Git status summary:' 76), $cboDiff, (& $mkLabel 'Shell startup command:' 108), $txtStart,
-        (& $mkLabel 'Open these URLs:' 140), $txtUrls, (& $mkLabel 'Tab color:' 248), $swatch, $btnColor, $btnClear, $adv, $btnFile, $err, $ok, $cancel))
+    $dlg.Controls.AddRange(@((& $mkLabel 'Claude arguments:' 12), $txtArgs, (& $mkLabel 'Shell tab:' 44), $cboShell, (& $mkLabel 'Git status summary:' 76), $cboDiff, (& $mkLabel 'Git Bash tab:' 108), $cboBash, (& $mkLabel 'Shell startup command:' 140), $txtStart,
+        (& $mkLabel 'Open these URLs:' 172), $txtUrls, (& $mkLabel 'Tab color:' 280), $swatch, $btnColor, $btnClear, $adv, $btnFile, $err, $ok, $cancel))
     $tip = New-ThemedToolTip
     $tip.SetToolTip($txtArgs, 'Extra arguments for claude in this project only, e.g. --model opus or --permission-mode plan (no double quotes). Replaces claudeArgs from config.json.')
     $tip.SetToolTip($cboShell, 'Whether this project gets a shell tab next to its Claude tab.')
+    $tip.SetToolTip($cboBash, 'Whether this project also gets a Git Bash tab (Git for Windows bash.exe). The default comes from config.json gitBash (on); gitBashPath points to a non-standard install.')
     $tip.SetToolTip($cboDiff, 'Whether the shell tab starts by showing git status and a diff summary (ignored when a startup command is set).')
     $tip.SetToolTip($txtStart, 'Runs in the shell tab when the project launches, e.g. npm run dev or docker compose up (no double quotes). Replaces the git summary.')
     $tip.SetToolTip($txtUrls, 'One address per line (http or https). Opened in your default browser each time the project is launched, for example a dev server, tracker or dashboard.')
@@ -1097,7 +1100,7 @@ function Show-LaunchOptionsDialog($OwnerForm, $Row) {
     if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
         $tri = { param($c) switch ($c.SelectedIndex) { 1 { $true } 2 { $false } default { $null } } }
         $out = [pscustomobject]@{
-            ClaudeArgs = $txtArgs.Text.Trim(); Shell = (& $tri $cboShell); Diff = (& $tri $cboDiff); Startup = $txtStart.Text.Trim()
+            ClaudeArgs = $txtArgs.Text.Trim(); Shell = (& $tri $cboShell); GitBash = (& $tri $cboBash); Diff = (& $tri $cboDiff); Startup = $txtStart.Text.Trim()
             Urls = @($txtUrls.Lines | ForEach-Object { $_.Trim() } | Where-Object { $_ }); Color = $st.Color
         }
     }

@@ -257,6 +257,35 @@ try {
         Assert (@($list | Where-Object { $_.isGit }).Count -ge 8) 'git projects are detected'
         $dry = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script -Project page-distill -DryRun 2>&1 | Out-String)
         Assert ($dry -match 'wt' -or $dry -match 'page-distill') '-Project -DryRun prints the launch command' $dry
+        Import-Functions 'Get-GitBashExe', 'Get-GitGuiExe', 'Get-GitRoots', 'Get-GitToolsDir'
+        # Git Bash tab (#49): on by default, off by config, found through gitBashPath, found through gitBashPath, skipped when missing
+        $fakeGit = Join-Path $work 'FakeGit'; New-Item -ItemType Directory "$fakeGit\bin" | Out-Null
+        Set-Content "$fakeGit\bin\bash.exe" 'x'; Set-Content "$fakeGit\git-bash.exe" 'x'
+        Assert ((Get-GitBashExe "$fakeGit\git-bash.exe") -eq "$fakeGit\bin\bash.exe") 'Get-GitBashExe: a git-bash.exe path leads to <Git>\bin\bash.exe'
+        Assert ((Get-GitBashExe $fakeGit) -eq "$fakeGit\bin\bash.exe") 'Get-GitBashExe: a Git folder works too'
+        Assert ((Get-GitBashExe "$fakeGit\bin\bash.exe") -eq "$fakeGit\bin\bash.exe") 'Get-GitBashExe: a bash.exe path is used as is'
+        New-Item -ItemType Directory "$fakeGit\cmd" | Out-Null; Set-Content "$fakeGit\cmd\git-gui.exe" 'x'
+        Assert ((Get-GitGuiExe "$fakeGit\git-bash.exe") -eq "$fakeGit\cmd\git-gui.exe") 'Get-GitGuiExe: found under <Git>\cmd from the same Git folder (#50)'
+        Assert ((Get-GitGuiExe $fakeGit) -eq "$fakeGit\cmd\git-gui.exe" -and (Get-GitGuiExe "$fakeGit\bin\bash.exe") -eq "$fakeGit\cmd\git-gui.exe") 'Get-GitGuiExe: a Git folder or bash.exe path works too'
+        New-Item -ItemType Directory "$fakeGit\usr\bin" | Out-Null; Set-Content "$fakeGit\usr\bin\ssh.exe" 'x'
+        Assert ((Get-GitToolsDir $fakeGit) -eq "$fakeGit\usr\bin") 'Get-GitToolsDir finds <Git>\usr\bin'
+        $pathOld = $env:PATH; $env:PATH = "$env:PATH;$fakeGit\usr\bin"
+        try { Assert ((Get-GitToolsDir $fakeGit) -eq '') 'Get-GitToolsDir: nothing to add when it is already on PATH' } finally { $env:PATH = $pathOld }
+        $pk = Get-Content -Raw (Join-Path $repo 'lib\Picker.ps1')
+        Assert ($pk -match "(?s)'gui' \{\s+if \(-not \`$isGit\)") 'the gui op refuses a folder that is not a git repository'
+        $cfgFile = Join-Path $env:WORKSPACE_APP_CONFIG 'config.json'
+        $cfgOld = $(if (Test-Path $cfgFile) { Get-Content -Raw $cfgFile } else { $null })
+        try {
+            $o = @{}; if ($cfgOld) { (ConvertFrom-Json $cfgOld).PSObject.Properties | ForEach-Object { $o[$_.Name] = $_.Value } }
+            $o.Remove('gitBash'); $o.gitBashPath = "$fakeGit\git-bash.exe"
+            ConvertTo-Json $o | Set-Content $cfgFile -Encoding UTF8
+            $dry1 = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script -Project page-distill -DryRun 2>&1 | Out-String)
+            Assert ($dry1 -match 'bash:page-distill' -and $dry1.Contains("$fakeGit\bin\bash.exe") -and $dry1 -match '--login -i') 'default: a bash:<project> tab runs bash.exe --login -i' $dry1
+            $o.gitBash = $false
+            ConvertTo-Json $o | Set-Content $cfgFile -Encoding UTF8
+            $dry0 = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script -Project page-distill -DryRun 2>&1 | Out-String)
+            Assert ($dry0 -notmatch 'bash:page-distill') 'gitBash=false: no Git Bash tab'
+        } finally { if ($null -ne $cfgOld) { Set-Content $cfgFile $cfgOld -Encoding UTF8 -NoNewline } else { Remove-Item $cfgFile -ErrorAction SilentlyContinue } }
     } finally { Remove-Item Env:WORKSPACE_APP_CONFIG -ErrorAction SilentlyContinue }
 } finally {
     & cmd.exe /d /c rmdir /s /q ('"' + $work + '"') 2>$null
