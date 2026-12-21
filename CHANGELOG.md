@@ -4,8 +4,8 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
+## Unreleased
 Each project now opens a Git Bash tab too, the shell tab gets Git's Unix tools, and the Git menu can open Git GUI.
-You can now have a Git Bash tab opened next to each project's Claude and shell tabs.
 
 ### Added
 - **Git's Unix tools in the shell tab.** New setting gitToolsOnPath (on by default) adds Git for Windows' usr\bin (ssh, less, grep and friends) to the end of PATH in the shell tab, so they work there as in Git Bash while Windows' own ind and sort still win. No cmd layer: the tab is still plain PowerShell 5.1.
