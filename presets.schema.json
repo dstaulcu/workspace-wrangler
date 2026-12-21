@@ -14,6 +14,7 @@
       "urls": { "type": "array", "items": { "type": "string", "pattern": "^https?://\\S+$" }, "description": "Addresses (http/https) opened in the default browser each time this project is launched." },
       "claudeArgs": { "type": "string", "description": "Replaces config.json claudeArgs for this project (no double quotes)." },
       "shell":      { "type": "boolean", "description": "Override config.json shell for this project." },
+      "gitBash":    { "type": "boolean", "description": "Override config.json gitBash (extra Git Bash tab) for this project." },
       "diff":       { "type": "boolean", "description": "Override config.json diff for this project." },
       "tabColor":   { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "Fixed tab color instead of the name hash." }
     }
