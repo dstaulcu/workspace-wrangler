@@ -4,7 +4,7 @@ All notable changes to Workspace Wrangler. Newest first. The picker opens this f
 and offers it after an update. Add new entries under **Unreleased** as you work; rename that heading to the
 version when you release.
 
-## Unreleased
+## 3.1.0 - 2026-12-21
 Each project now opens a Git Bash tab too, the shell tab gets Git's Unix tools, and the Git menu can open Git GUI.
 
 ### Added
